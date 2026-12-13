@@ -1,0 +1,173 @@
+# Cubic Player 1.0 (Karabas Edition)
+
+**English** | **[Русский](#русский)**
+
+---
+
+## English
+
+Hardware-accelerated multi-format music player for **Karabas Go** (Spartan-6 `xc6slx25`) featuring a classic **Open Cubic Player** inspired interface (800×600, 100×50 text/graphics mode), live 256-point stereo FFT analyzers, full FAT32 Long File Name (LFN) + Cyrillic UTF-8 support, and **67 supported music formats**.
+
+### Key Features
+
+- **FPGA Hardware Acceleration (75 MHz VexRiscv RV32IM + 32 MB SDRAM + 3 MB SRAM):**
+  - **32-voice hardware TDM mixer (`HW_MIXER`)** in FPGA with SDRAM line cache — plays tracker modules and 32-voice SoundFont 2 MIDI with minimal CPU load.
+  - **Hardware 18-channel 4-operator OPL3 FM synthesizer (`HW-OPL3`)** in FPGA (`src/rtl/sound/opl3_fm_gen.v`) — crisp, cycle-accurate AdLib and VGM/VGZ OPL2/OPL3 playback.
+  - **Dual hardware AY-3-8910 / YM2149 (Turbo Sound)** and **hardware SID 8580** in FPGA.
+  - **Dual MIDI Engine:** live hot-switching between the onboard **SAM2695** General MIDI chip and the **32-voice SoundFont 2 (`.sf2`)** synthesizer on the FPGA HW Mixer (banks up to 24 MB cached in upper SDRAM so normal tracks don't evict them).
+- **Classic Cubic Player UI (9 Visualization Modes):**
+  - `[F]` File Selector (SD2, FAT32/LFN + Cyrillic UTF-8) with live stereo FFT analyzer
+  - `[C]` Channels View (16/32 channels, bidirectional LED volume meters)
+  - `[T]` Track / Pattern View (centered scrolling pattern, channel page switching)
+  - `[I]` Instruments / Samples / SF2 Presets list
+  - `[N]` Note Dots (dots / stereo cones / bars)
+  - `[G]` Graphic Spectrum Analyzer (Waterfall / 128-bin Stereo FFT)
+  - `[O]` Oscilloscopes (per-channel / master stereo)
+  - `[P]` Phase Graph (Dual Phase / Stereo Lissajous)
+  - `[W]` 3D Wurfel Wireframe Mode
+  - `[A]` Cycle 4 analyzer color palettes
+  - `[F1]` / `[H]` Built-in Help overlay (all controls & supported formats)
+  - `[F2]` Sound Banks & MIDI Synth Setup (`.sf2` and `yrw801.rom` selector, saved to `/config/cubicplayer.ini`)
+
+### Supported Formats (67 extensions + playlists & sound banks)
+
+| Category | Formats | Engine |
+|---|---|---|
+| **Tracker Modules** | `MOD`, `XM`, `S3M`, `STM`, `IT`, `669`, `MTM`, `ULT`, `FAR`, `OKT`, `PTM`, `MDL`, `MED`, `MMD0`–`MMD3`, `AMF`, `GDM`, `IMF`, `PSM`, `J2B`, `DBM`, `DIGI`, `RTM`, `STX`, `LIQ`, `MGT`, `SFX`, `UMX`, `DTM`, `EMOD`, `FNK`, `WOW`, `NST`, `M15`, `FLT`, `SYM`, `XMF`, `IMS`, `ABK`, `ICE`, `HMN` | Native engines + `libxmp` on 32-voice FPGA `HW_MIXER` |
+| **Digital Audio** | `MP3` (ID3v2.2/2.3/2.4 + ID3v1 UTF-8/UTF-16/CP1251), `FLAC` (8/16/24-bit lossless), `OGG` (Ogg Vorbis), `WAV` (PCM 8/16-bit) | Optimized fixed-point decoders (Helix 32-bit `mulh`, `dr_flac`, Tremor) → 48 kHz DAC FIFO |
+| **General MIDI** | `MID`, `MIDI`, `RMI` | Onboard **SAM2695** hardware OR 32-voice **SF2 SoundFont** on FPGA `HW_MIXER` |
+| **AdLib / OPL2 / OPL3** | `DRO`, `RAW`, `WLF`, `CMF`, `HSC`, `RAD`, `AMD`, `SA2`, `LDS` | Hardware 18-ch 4-op **OPL3** in FPGA |
+| **VGM / Chiptunes** | `VGM`, `VGZ` | Hardware OPL2/OPL3, OPL4 (`yrw801.rom`), YM2612, OPN, AY, SN76489, SCC, GameBoy, NES APU, HuC6280, OPLL |
+| **AY / YM (ZX / Atari ST)** | `PT3`, `PT2`, `PT1`, `STC`, `ASC`, `PSC`, `SQT`, `STP`, `VTX`, `PSG`, `YM` (incl. LHA-packed YM5/YM6) | Dual hardware **YM2149** in FPGA |
+| **Commodore 64** | `SID` (PSID / RSID) | 6502 CPU core + hardware **SID 8580** in FPGA |
+| **Playlists & Banks** | `M3U`, `AYL`, `SF2` (SoundFont 2), `ROM` (Yamaha `yrw801.rom` for OPL4) | Load via `Enter` in file browser or `F2` Setup |
+
+### Controls
+
+| Key | Action |
+|---|---|
+| `↑` / `↓`, `←` / `→` (`PgUp`/`PgDn`), `Home`/`End` | Navigate file list |
+| `Enter` | Open directory/playlist, Play, Next track, or Load `.sf2` / `.rom` |
+| `Backspace` | Parent directory |
+| `Space` | Pause / Resume |
+| `Esc` | Stop playback / Close Help or Setup overlay |
+| `-` / `=` (`+`) | Volume Down / Up (0..64) |
+| `F`, `C`, `T`, `I`, `N`, `G`, `O`, `P`, `W` | Visualization modes (press again to toggle sub-mode) |
+| `A` | Cycle analyzer color palette |
+| `F1` / `H` | Toggle Help screen |
+| `F2` | Sound Banks & MIDI Synth Setup |
+| `Menu + Esc` | Karabas Go OSD (Volume, MIDI Synth) |
+| `F12` | Soft reset player |
+
+### Installation on Karabas Go
+
+1. Download **`cubicplayer.kg`** from [Releases](../../releases).
+2. Copy `cubicplayer.kg` to the system **SD1** card into the Karabas Go cores folder.
+3. Put your music files (and optional `.sf2` banks / `yrw801.rom`) onto the **SD2** card.
+4. Select **Cubic Player** in the Karabas Go boot menu.
+
+### Building from Source
+
+#### RISC-V Firmware + `cubicplayer.kg` Packaging (no Xilinx ISE required)
+
+A prebuilt FPGA bitstream [`src/prebuilt/karabas_go.bin`](src/prebuilt/karabas_go.bin) (with hardware OPL3 and 32-voice `HW_MIXER`) is included, so you can rebuild the firmware and `.kg` core in ~30 seconds:
+
+1. Install Python 3 and **xPack `riscv-none-elf-gcc`** (RV32IM) — add it to `PATH` or set `RISCV_TOOLCHAIN`.
+2. Run:
+   ```bash
+   python build_win.py
+   ```
+3. The resulting core is written to `cubicplayer.kg`.
+
+#### Rebuilding the FPGA Bitstream (optional)
+
+Verilog RTL sources live in `src/rtl/` (`src/karabas_go.prj`, `src/karabas_go.ucf`, `src/Makefile`). Synthesis and P&R for `xc6slx25` require Xilinx ISE 14.7.
+
+---
+
+## Русский
+
+**[English](#english)** | **Русский**
+
+Аппаратно-ускоренный мультиформатный музыкальный плеер для **Karabas Go** (Spartan-6 `xc6slx25`) с классическим интерфейсом в стиле **Open Cubic Player** (800×600, 100×50 символов), живыми 256-точечными стерео FFT-анализаторами, поддержкой длинных имён файлов (LFN + кириллица UTF-8) и **67 музыкальных форматов**.
+
+### Основные возможности
+
+- **Аппаратное ускорение на FPGA (75 МГц VexRiscv RV32IM + 32 МБ SDRAM + 3 МБ SRAM):**
+  - **32-голосый аппаратный TDM-микшер (`HW_MIXER`)** в FPGA с линейным кэшем SDRAM — трекерные модули и 32-голосый SoundFont 2 MIDI-синтезатор играют с минимальной нагрузкой на CPU.
+  - **Аппаратный 18-канальный 4-операторный FM-синтезатор OPL3 (`HW-OPL3`)** в FPGA (`src/rtl/sound/opl3_fm_gen.v`) — чистое воспроизведение AdLib и VGM/VGZ OPL2/OPL3.
+  - **Двойной аппаратный AY-3-8910 / YM2149 (Turbo Sound)** и **аппаратный SID 8580** в FPGA.
+  - **Двойной MIDI-движок:** переключение на лету между встроенным чипом **SAM2695** и **32-голосым SoundFont 2 (`.sf2`)** синтезатором на аппаратном FPGA-микшере (кэширование банка до 24 МБ в верхней области SDRAM — обычные треки его не затирают).
+- **Классический интерфейс Cubic Player (9 режимов визуализации):**
+  - `[F]` Файловый менеджер (SD2, FAT32/LFN + кириллица UTF-8) со встроенным живым стерео-спектроанализатором
+  - `[C]` Каналы (16/32 канала, двунаправленные LED-индикаторы)
+  - `[T]` Трекерный вид (центрированный паттерн, переключение страниц каналов)
+  - `[I]` Список инструментов / сэмплов / пресетов SF2
+  - `[N]` Note Dots (точки / конусы / полосы)
+  - `[G]` Графический спектроанализатор (Waterfall / Stereo 128-bin FFT)
+  - `[O]` Осциллографы (поканальные / мастер стерео)
+  - `[P]` Фазовый график (Dual Phase / Lissajous)
+  - `[W]` 3D Wurfel Mode
+  - `[A]` Переключение 4 цветовых палитр анализаторов
+  - `[F1]` / `[H]` Встроенное окно справки (клавиши управления и список всех форматов)
+  - `[F2]` Настройка звуковых банков (выбор `.sf2` и `yrw801.rom`, сохранение в `/config/cubicplayer.ini`)
+
+### Поддерживаемые форматы (67 расширений + плейлисты и банки)
+
+| Категория | Форматы | Движок |
+|---|---|---|
+| **Трекерные модули** | `MOD`, `XM`, `S3M`, `STM`, `IT`, `669`, `MTM`, `ULT`, `FAR`, `OKT`, `PTM`, `MDL`, `MED`, `MMD0`–`MMD3`, `AMF`, `GDM`, `IMF`, `PSM`, `J2B`, `DBM`, `DIGI`, `RTM`, `STX`, `LIQ`, `MGT`, `SFX`, `UMX`, `DTM`, `EMOD`, `FNK`, `WOW`, `NST`, `M15`, `FLT`, `SYM`, `XMF`, `IMS`, `ABK`, `ICE`, `HMN` | Нативные движки + `libxmp` на 32-голосом FPGA `HW_MIXER` |
+| **Цифровое аудио** | `MP3` (ID3v2.2/2.3/2.4 + ID3v1 UTF-8/UTF-16/CP1251), `FLAC` (8/16/24-bit lossless), `OGG` (Ogg Vorbis), `WAV` (PCM 8/16-bit) | Оптимизированные fixed-point декодеры (Helix 32-bit `mulh`, `dr_flac`, Tremor) → 48 кГц DAC FIFO |
+| **General MIDI** | `MID`, `MIDI`, `RMI` | Аппаратный **SAM2695** или 32-голосый **SF2 SoundFont** на FPGA `HW_MIXER` |
+| **AdLib / OPL2 / OPL3** | `DRO`, `RAW`, `WLF`, `CMF`, `HSC`, `RAD`, `AMD`, `SA2`, `LDS` | Аппаратный 18-канальный 4-op **OPL3** в FPGA |
+| **VGM / Chiptunes** | `VGM`, `VGZ` | Аппаратный OPL2/OPL3, OPL4 (`yrw801.rom`), YM2612, OPN, AY, SN76489, SCC, GameBoy, NES APU, HuC6280, OPLL |
+| **AY / YM (ZX / Atari ST)** | `PT3`, `PT2`, `PT1`, `STC`, `ASC`, `PSC`, `SQT`, `STP`, `VTX`, `PSG`, `YM` (включая LHA-сжатые YM5/YM6) | Двойной аппаратный **YM2149** в FPGA |
+| **Commodore 64** | `SID` (PSID / RSID) | Эмулятор 6502 + аппаратный **SID 8580** в FPGA |
+| **Плейлисты и банки** | `M3U`, `AYL`, `SF2` (SoundFont 2), `ROM` (Yamaha `yrw801.rom` для OPL4) | Загрузка по `Enter` в браузере или через меню `F2` |
+
+### Управление
+
+| Клавиша | Действие |
+|---|---|
+| `↑` / `↓`, `←` / `→` (`PgUp`/`PgDn`), `Home`/`End` | Навигация по списку файлов |
+| `Enter` | Открыть папку/плейлист, воспроизвести файл, следующий трек, загрузить `.sf2` / `.rom` |
+| `Backspace` | Выйти в родительскую папку |
+| `Space` | Пауза / продолжить |
+| `Esc` | Остановить воспроизведение / закрыть окно |
+| `-` / `=` (`+`) | Уменьшить / увеличить громкость (0..64) |
+| `F`, `C`, `T`, `I`, `N`, `G`, `O`, `P`, `W` | Режимы отображения и анализаторы (повторное нажатие переключает подрежим) |
+| `A` | Сменить цветовую палитру анализаторов |
+| `F1` / `H` | Открыть / закрыть окно справки (Help) |
+| `F2` | Настройка банков `.sf2` / `yrw801.rom` и выбор MIDI-синтезатора |
+| `Menu + Esc` | Системное OSD-меню Karabas Go (Громкость, MIDI Synth) |
+| `F12` | Мягкий сброс плеера |
+
+### Установка на Karabas Go
+
+1. Скачайте готовый файл **`cubicplayer.kg`** из раздела [Releases](../../releases).
+2. Скопируйте `cubicplayer.kg` на системную карту **SD1** в папку с ядрами Karabas Go.
+3. Поместите музыкальные файлы (а при желании и банки `.sf2` / `yrw801.rom`) на карту **SD2**.
+4. Выберите **Cubic Player** в меню загрузки Karabas Go.
+
+### Сборка из исходников
+
+#### Прошивка RISC-V + упаковка `cubicplayer.kg` (без Xilinx ISE)
+
+В репозиторий включён готовый FPGA-битстрим [`src/prebuilt/karabas_go.bin`](src/prebuilt/karabas_go.bin) (с аппаратным OPL3 и 32-голосым `HW_MIXER`), поэтому прошивку плеера можно пересобрать за ~30 секунд:
+
+1. Установите Python 3 и тулчейн **xPack `riscv-none-elf-gcc`** (RV32IM) — добавьте его в `PATH` или укажите путь в переменной окружения `RISCV_TOOLCHAIN`.
+2. Запустите:
+   ```bash
+   python build_win.py
+   ```
+3. Готовое ядро появится в корне репозитория: `cubicplayer.kg`.
+
+#### Пересборка FPGA-битстрима (опционально)
+
+Исходники Verilog находятся в `src/rtl/` (`src/karabas_go.prj`, `src/karabas_go.ucf`, `src/Makefile`). Для синтеза и трассировки под `xc6slx25` требуется Xilinx ISE 14.7.
+
+---
+
+## License / Лицензии
+
+See [`LICENSE`](LICENSE) and [`THIRD_PARTY.md`](THIRD_PARTY.md).
