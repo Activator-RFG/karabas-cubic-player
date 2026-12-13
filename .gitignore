@@ -38,6 +38,7 @@
 *_summary.xml
 *_usage.xml
 *_xst.xrpt
+*.xrpt
 _impactbatch.log
 impact.xsl
 impact_impact.cmd

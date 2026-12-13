@@ -24,7 +24,7 @@ SHELL = /bin/bash
 XIL = source $(ISE_SETTINGS) > /dev/null;
 
 # all boards in one file: a board build puts its bitstream in (make_core --boards)
-KG = musicplayer.kg
+KG = cubicplayer.kg
 JSON = core.json
 
 # map / par options (as tsconf; the .xise projects of the menu had -global_opt speed), the cost table per board
@@ -40,7 +40,7 @@ JSON = core.json
 MAP_T_go = 1
 MAP_T_mini = 2
 MAP_T_minig = 2
-MAP_OPT = -logic_opt off -ol high -xe n -xt 0 -register_duplication off -r 4 -global_opt off -mt 2 -detail -ir off -pr b -lc off -power off
+MAP_OPT = -logic_opt off -ol high -xe n -xt 0 -register_duplication off -r 4 -global_opt off -mt 2 -detail -ir off -pr b -lc auto -power off
 PAR_OPT = -ol high -xe n -mt 4
 
 # included or read by the sources, not in the prj

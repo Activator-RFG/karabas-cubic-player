@@ -9,6 +9,8 @@ typedef struct {
   uint32_t phase;
   int32_t prev_l;
   int32_t prev_r;
+  int32_t y0_l, y1_l, y2_l;
+  int32_t y0_r, y1_r, y2_r;
   int init;
 } rs_t;
 

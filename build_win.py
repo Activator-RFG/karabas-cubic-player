@@ -228,21 +228,29 @@ def main():
     os.makedirs(roms_dir, exist_ok=True)
     shutil.copyfile(bin_out, os.path.join(roms_dir, "player.bin"))
 
-    go_bin = os.path.join(src_dir, "karabas_go.bin")
-    prebuilt_go = os.path.join(src_dir, "prebuilt", "karabas_go.bin")
-    if not os.path.isfile(go_bin) and os.path.isfile(prebuilt_go):
-        shutil.copyfile(prebuilt_go, go_bin)
+    boards = []
+    for b in ("go", "mini", "minig"):
+        b_bin = os.path.join(src_dir, f"karabas_{b}.bin")
+        prebuilt = os.path.join(src_dir, "prebuilt", f"karabas_{b}.bin")
+        if not os.path.isfile(b_bin) and os.path.isfile(prebuilt):
+            shutil.copyfile(prebuilt, b_bin)
+        if os.path.isfile(b_bin):
+            boards.append(b)
+    if not boards:
+        raise FileNotFoundError("No FPGA bitstreams found in src/ or src/prebuilt/")
 
     out_kg = os.path.join(ROOT, "cubicplayer.kg")
+    if os.path.isfile(out_kg):
+        os.remove(out_kg)
     make_core = os.path.join(src_dir, "make_core.py")
-    r = subprocess.run([sys.executable, make_core, "core.json", out_kg, "--boards", "go"],
+    r = subprocess.run([sys.executable, make_core, "core.json", out_kg, "--boards", ",".join(boards)],
                        cwd=src_dir, capture_output=True, text=True)
     if r.returncode != 0:
         print(r.stdout)
         print(r.stderr)
         sys.exit(r.returncode)
     print(r.stdout.strip())
-    print(f"Built {out_kg}: {os.path.getsize(out_kg)} bytes (ROM={os.path.getsize(bin_out)} B, GO_BIT={os.path.getsize(go_bin)} B)")
+    print(f"Built {out_kg}: {os.path.getsize(out_kg)} bytes (ROM={os.path.getsize(bin_out)} B, boards={','.join(boards)})")
 
 if __name__ == "__main__":
     main()

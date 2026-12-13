@@ -2080,7 +2080,7 @@ static void draw_help(const player_view_t *v, int full) {
     { "-  /  = (+) ", "Volume Down / Up (0..64)" },
     { "F1  /  H    ", "Toggle this Help screen" },
     { "F2          ", "Sound Banks & MIDI Synth Setup" },
-    { "Menu + Esc  ", "Karabas Go OSD (Vol / MIDI)" },
+    { "Menu + Esc  ", "Karabas OSD (Vol / MIDI)" },
     { "F12         ", "Soft reset Cubic Player" },
   };
   static const struct { const char *k, *d; } right_keys[] = {

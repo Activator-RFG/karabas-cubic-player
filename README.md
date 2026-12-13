@@ -6,7 +6,7 @@
 
 ## English
 
-Hardware-accelerated multi-format music player for **Karabas Go** (Spartan-6 `xc6slx25`) featuring a classic **Open Cubic Player** inspired interface (800×600, 100×50 text/graphics mode), live 256-point stereo FFT analyzers, full FAT32 Long File Name (LFN) + Cyrillic UTF-8 support, and **67 supported music formats**.
+Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Mini (rev A–F)**, and **Karabas Mini G / G2** (Spartan-6 `xc6slx25`) featuring a classic **Open Cubic Player** inspired interface (800×600, 100×50 text/graphics mode), live 256-point stereo FFT analyzers, full FAT32 Long File Name (LFN) + Cyrillic UTF-8 support, and **67 supported music formats**.
 
 ### Key Features
 
@@ -34,7 +34,7 @@ Hardware-accelerated multi-format music player for **Karabas Go** (Spartan-6 `xc
 | Category | Formats | Engine |
 |---|---|---|
 | **Tracker Modules** | `MOD`, `XM`, `S3M`, `STM`, `IT`, `669`, `MTM`, `ULT`, `FAR`, `OKT`, `PTM`, `MDL`, `MED`, `MMD0`–`MMD3`, `AMF`, `GDM`, `IMF`, `PSM`, `J2B`, `DBM`, `DIGI`, `RTM`, `STX`, `LIQ`, `MGT`, `SFX`, `UMX`, `DTM`, `EMOD`, `FNK`, `WOW`, `NST`, `M15`, `FLT`, `SYM`, `XMF`, `IMS`, `ABK`, `ICE`, `HMN` | Native engines + `libxmp` on 32-voice FPGA `HW_MIXER` |
-| **Digital Audio** | `MP3` (ID3v2.2/2.3/2.4 + ID3v1 UTF-8/UTF-16/CP1251), `FLAC` (8/16/24-bit lossless), `OGG` (Ogg Vorbis), `WAV` (PCM 8/16-bit) | Optimized fixed-point decoders (Helix 32-bit `mulh`, `dr_flac`, Tremor) → 48 kHz DAC FIFO |
+| **Digital Audio** | `MP3` (ID3v2.2/2.3/2.4 + ID3v1 UTF-8/UTF-16/CP1251), `FLAC` (8/16/24-bit lossless), `OGG` (Ogg Vorbis), `WAV` (PCM 8/16-bit) | Optimized fixed-point decoders (Helix 32-bit `mulh`, `dr_flac`, Tremor) + 4-pt cubic Hermite resampler → 48 kHz DAC FIFO |
 | **General MIDI** | `MID`, `MIDI`, `RMI` | Onboard **SAM2695** hardware OR 32-voice **SF2 SoundFont** on FPGA `HW_MIXER` |
 | **AdLib / OPL2 / OPL3** | `DRO`, `RAW`, `WLF`, `CMF`, `HSC`, `RAD`, `AMD`, `SA2`, `LDS` | Hardware 18-ch 4-op **OPL3** in FPGA |
 | **VGM / Chiptunes** | `VGM`, `VGZ` | Hardware OPL2/OPL3, OPL4 (`yrw801.rom`), YM2612, OPN, AY, SN76489, SCC, GameBoy, NES APU, HuC6280, OPLL |
@@ -56,21 +56,21 @@ Hardware-accelerated multi-format music player for **Karabas Go** (Spartan-6 `xc
 | `A` | Cycle analyzer color palette |
 | `F1` / `H` | Toggle Help screen |
 | `F2` | Sound Banks & MIDI Synth Setup |
-| `Menu + Esc` | Karabas Go OSD (Volume, MIDI Synth) |
+| `Menu + Esc` | Karabas OSD (Volume, MIDI Synth) |
 | `F12` | Soft reset player |
 
-### Installation on Karabas Go
+### Installation on Karabas (Go / Mini / Mini G)
 
 1. Download **`cubicplayer.kg`** from [Releases](../../releases).
-2. Copy `cubicplayer.kg` to the system **SD1** card into the Karabas Go cores folder.
+2. Copy `cubicplayer.kg` to the system **SD1** card into the Karabas cores folder.
 3. Put your music files (and optional `.sf2` banks / `yrw801.rom`) onto the **SD2** card.
-4. Select **Cubic Player** in the Karabas Go boot menu.
+4. Select **Cubic Player** in the Karabas boot menu.
 
 ### Building from Source
 
 #### RISC-V Firmware + `cubicplayer.kg` Packaging (no Xilinx ISE required)
 
-A prebuilt FPGA bitstream [`src/prebuilt/karabas_go.bin`](src/prebuilt/karabas_go.bin) (with hardware OPL3 and 32-voice `HW_MIXER`) is included, so you can rebuild the firmware and `.kg` core in ~30 seconds:
+Prebuilt FPGA bitstreams for **all three boards** ([`src/prebuilt/karabas_go.bin`](src/prebuilt/karabas_go.bin), [`karabas_mini.bin`](src/prebuilt/karabas_mini.bin), [`karabas_minig.bin`](src/prebuilt/karabas_minig.bin) — all with hardware OPL3 and 32-voice `HW_MIXER`) are included, so you can rebuild the firmware and universal `.kg` core in ~30 seconds:
 
 1. Install Python 3 and **xPack `riscv-none-elf-gcc`** (RV32IM) — add it to `PATH` or set `RISCV_TOOLCHAIN`.
 2. Run:
@@ -79,9 +79,9 @@ A prebuilt FPGA bitstream [`src/prebuilt/karabas_go.bin`](src/prebuilt/karabas_g
    ```
 3. The resulting core is written to `cubicplayer.kg`.
 
-#### Rebuilding the FPGA Bitstream (optional)
+#### Rebuilding the FPGA Bitstreams (optional)
 
-Verilog RTL sources live in `src/rtl/` (`src/karabas_go.prj`, `src/karabas_go.ucf`, `src/Makefile`). Synthesis and P&R for `xc6slx25` require Xilinx ISE 14.7.
+Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`, `src/karabas_minig.*`, `src/Makefile`). Synthesis and P&R for `xc6slx25` require Xilinx ISE 14.7.
 
 ---
 
@@ -89,7 +89,7 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.prj`, `src/karabas_go.uc
 
 **[English](#english)** | **Русский**
 
-Аппаратно-ускоренный мультиформатный музыкальный плеер для **Karabas Go** (Spartan-6 `xc6slx25`) с классическим интерфейсом в стиле **Open Cubic Player** (800×600, 100×50 символов), живыми 256-точечными стерео FFT-анализаторами, поддержкой длинных имён файлов (LFN + кириллица UTF-8) и **67 музыкальных форматов**.
+Аппаратно-ускоренный мультиформатный музыкальный плеер для **Karabas Go**, **Karabas Mini (rev A–F)** и **Karabas Mini G / G2** (Spartan-6 `xc6slx25`) с классическим интерфейсом в стиле **Open Cubic Player** (800×600, 100×50 символов), живыми 256-точечными стерео FFT-анализаторами, поддержкой длинных имён файлов (LFN + кириллица UTF-8) и **67 музыкальных форматов**.
 
 ### Основные возможности
 
@@ -117,7 +117,7 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.prj`, `src/karabas_go.uc
 | Категория | Форматы | Движок |
 |---|---|---|
 | **Трекерные модули** | `MOD`, `XM`, `S3M`, `STM`, `IT`, `669`, `MTM`, `ULT`, `FAR`, `OKT`, `PTM`, `MDL`, `MED`, `MMD0`–`MMD3`, `AMF`, `GDM`, `IMF`, `PSM`, `J2B`, `DBM`, `DIGI`, `RTM`, `STX`, `LIQ`, `MGT`, `SFX`, `UMX`, `DTM`, `EMOD`, `FNK`, `WOW`, `NST`, `M15`, `FLT`, `SYM`, `XMF`, `IMS`, `ABK`, `ICE`, `HMN` | Нативные движки + `libxmp` на 32-голосом FPGA `HW_MIXER` |
-| **Цифровое аудио** | `MP3` (ID3v2.2/2.3/2.4 + ID3v1 UTF-8/UTF-16/CP1251), `FLAC` (8/16/24-bit lossless), `OGG` (Ogg Vorbis), `WAV` (PCM 8/16-bit) | Оптимизированные fixed-point декодеры (Helix 32-bit `mulh`, `dr_flac`, Tremor) → 48 кГц DAC FIFO |
+| **Цифровое аудио** | `MP3` (ID3v2.2/2.3/2.4 + ID3v1 UTF-8/UTF-16/CP1251), `FLAC` (8/16/24-bit lossless), `OGG` (Ogg Vorbis), `WAV` (PCM 8/16-bit) | Оптимизированные fixed-point декодеры (Helix 32-bit `mulh`, `dr_flac`, Tremor) + 4-точечный кубический ресемплер Эрмита → 48 кГц DAC FIFO |
 | **General MIDI** | `MID`, `MIDI`, `RMI` | Аппаратный **SAM2695** или 32-голосый **SF2 SoundFont** на FPGA `HW_MIXER` |
 | **AdLib / OPL2 / OPL3** | `DRO`, `RAW`, `WLF`, `CMF`, `HSC`, `RAD`, `AMD`, `SA2`, `LDS` | Аппаратный 18-канальный 4-op **OPL3** в FPGA |
 | **VGM / Chiptunes** | `VGM`, `VGZ` | Аппаратный OPL2/OPL3, OPL4 (`yrw801.rom`), YM2612, OPN, AY, SN76489, SCC, GameBoy, NES APU, HuC6280, OPLL |
@@ -139,21 +139,21 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.prj`, `src/karabas_go.uc
 | `A` | Сменить цветовую палитру анализаторов |
 | `F1` / `H` | Открыть / закрыть окно справки (Help) |
 | `F2` | Настройка банков `.sf2` / `yrw801.rom` и выбор MIDI-синтезатора |
-| `Menu + Esc` | Системное OSD-меню Karabas Go (Громкость, MIDI Synth) |
+| `Menu + Esc` | Системное OSD-меню Karabas (Громкость, MIDI Synth) |
 | `F12` | Мягкий сброс плеера |
 
-### Установка на Karabas Go
+### Установка на Karabas (Go / Mini / Mini G)
 
 1. Скачайте готовый файл **`cubicplayer.kg`** из раздела [Releases](../../releases).
-2. Скопируйте `cubicplayer.kg` на системную карту **SD1** в папку с ядрами Karabas Go.
+2. Скопируйте `cubicplayer.kg` на системную карту **SD1** в папку с ядрами Karabas.
 3. Поместите музыкальные файлы (а при желании и банки `.sf2` / `yrw801.rom`) на карту **SD2**.
-4. Выберите **Cubic Player** в меню загрузки Karabas Go.
+4. Выберите **Cubic Player** в меню загрузки Karabas.
 
 ### Сборка из исходников
 
 #### Прошивка RISC-V + упаковка `cubicplayer.kg` (без Xilinx ISE)
 
-В репозиторий включён готовый FPGA-битстрим [`src/prebuilt/karabas_go.bin`](src/prebuilt/karabas_go.bin) (с аппаратным OPL3 и 32-голосым `HW_MIXER`), поэтому прошивку плеера можно пересобрать за ~30 секунд:
+В репозиторий включены готовые FPGA-битстримы для **всех трёх плат** ([`src/prebuilt/karabas_go.bin`](src/prebuilt/karabas_go.bin), [`karabas_mini.bin`](src/prebuilt/karabas_mini.bin), [`karabas_minig.bin`](src/prebuilt/karabas_minig.bin) — все с аппаратным OPL3 и 32-голосым `HW_MIXER`), поэтому прошивку плеера и универсальный `.kg` можно пересобрать за ~30 секунд:
 
 1. Установите Python 3 и тулчейн **xPack `riscv-none-elf-gcc`** (RV32IM) — добавьте его в `PATH` или укажите путь в переменной окружения `RISCV_TOOLCHAIN`.
 2. Запустите:
@@ -162,9 +162,9 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.prj`, `src/karabas_go.uc
    ```
 3. Готовое ядро появится в корне репозитория: `cubicplayer.kg`.
 
-#### Пересборка FPGA-битстрима (опционально)
+#### Пересборка FPGA-битстримов (опционально)
 
-Исходники Verilog находятся в `src/rtl/` (`src/karabas_go.prj`, `src/karabas_go.ucf`, `src/Makefile`). Для синтеза и трассировки под `xc6slx25` требуется Xilinx ISE 14.7.
+Исходники Verilog находятся в `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`, `src/karabas_minig.*`, `src/Makefile`). Для синтеза и трассировки под `xc6slx25` требуется Xilinx ISE 14.7.
 
 ---
 
