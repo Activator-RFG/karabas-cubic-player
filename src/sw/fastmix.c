@@ -92,84 +92,18 @@ static int max_mixed = 32;
 
 #else
 
-/* C fallback: hidden state in static variables.
- * Must match hardware exactly: same formulas, floor for negative via +32767/+255 */
-static uint32_t fm_hidden_frac;
-static int32_t fm_hidden_s;
-static uint32_t fm_hidden_p;
-static int fm_hidden_neg;
-static uint32_t fm_hidden_ad;
-static int32_t fm_hidden_s0;
-static uint32_t fm_hidden_p8;
-static int fm_hidden_neg8;
-static int32_t fm_hidden_s08;
-
-#define FM_SETF(frac) \
-  (fm_hidden_frac = (frac) & 0xFFFFu)
-
-#define FM_LERP1A(s0, s1) do { \
-  int32_t _s0 = (s0); \
-  int32_t _s1 = (s1); \
-  int32_t _d = _s1 - _s0; \
-  fm_hidden_neg = (_d < 0); \
-  uint32_t _ad = fm_hidden_neg ? (uint32_t)(-_d) : (uint32_t)_d; \
-  fm_hidden_ad = _ad; \
-  fm_hidden_s0 = _s0; \
-} while (0)
-
-#define FM_LERP1B() do { \
-  fm_hidden_p = fm_hidden_ad * (fm_hidden_frac >> 1); \
-} while (0)
-
-#define FM_LERP2(s) do { \
-  uint32_t _q_tmp = fm_hidden_neg ? (fm_hidden_p + 32767u) : fm_hidden_p; \
-  uint32_t _q = _q_tmp >> 15; \
-  int32_t _sh = fm_hidden_neg ? -(int32_t)_q : (int32_t)_q; \
-  (s) = fm_hidden_s0 + _sh; \
-  fm_hidden_s = (s); \
-} while (0)
-
-#define FM_MAC(rd, acc, gain) do { \
-  int32_t _gain = (gain) >> 8; \
-  (rd) = (int32_t)((uint32_t)(acc) + (uint32_t)(fm_hidden_s * _gain)); \
-} while (0)
-
-#define FM_GETF(rd) \
-  ((rd) = fm_hidden_frac)
-
-#define FM_ADV(rd, pos, step) do { \
-  uint32_t _t = fm_hidden_frac + ((step) & 0xFFFFu); \
-  fm_hidden_frac = _t & 0xFFFFu; \
-  (rd) = (uint32_t)(pos) + ((step) >> 16) + (_t >> 16); \
-} while (0)
-
-#define FM_ADVB(rd, pos, step) do { \
-  uint32_t _sf = (step) & 0xFFFFu; \
-  uint32_t _borrow = (fm_hidden_frac < _sf) ? 1u : 0u; \
-  fm_hidden_frac = (fm_hidden_frac - _sf) & 0xFFFFu; \
-  (rd) = (uint32_t)(pos) - ((step) >> 16) - _borrow; \
-} while (0)
-
-#define FM_LERP8_1(b0, b1) do { \
-  int32_t _s0 = (int32_t)(int8_t)(b0); \
-  int32_t _s1 = (int32_t)(int8_t)(b1); \
-  int32_t _d = _s1 - _s0; \
-  fm_hidden_neg8 = (_d < 0); \
-  uint32_t _ad = fm_hidden_neg8 ? (uint32_t)(-_d) : (uint32_t)_d; \
-  fm_hidden_p8 = _ad * fm_hidden_frac; \
-  fm_hidden_s08 = _s0; \
-} while (0)
-
-#define FM_LERP8_2(s) do { \
-  uint32_t _q_tmp = fm_hidden_neg8 ? (fm_hidden_p8 + 255u) : fm_hidden_p8; \
-  uint32_t _q = _q_tmp >> 8; \
-  int32_t _sh = fm_hidden_neg8 ? -(int32_t)_q : (int32_t)_q; \
-  (s) = (fm_hidden_s08 << 8) + _sh; \
-  fm_hidden_s = (s); \
-} while (0)
-
-#define FM_SETS(s) \
-  (fm_hidden_s = (s))
+/* Full 16-bit gain precision multiply-high: (a * b) >> 32.
+ * On RV32IM this compiles to a single-cycle hardware mulh instruction. */
+FM_AI int32_t fm_mulh(int32_t a, int32_t b)
+{
+#if defined(__riscv) && defined(__riscv_mul)
+  int32_t r;
+  asm ("mulh %0, %1, %2" : "=r"(r) : "r"(a), "r"(b));
+  return r;
+#else
+  return (int32_t)(((int64_t)a * (int64_t)b) >> 32);
+#endif
+}
 
 #endif
 
@@ -214,195 +148,121 @@ FM_AI void kern(int32_t *a, const void *d, int is8, int bwd, int ramping, int ne
                 uint32_t *ppos, uint32_t *pfrac, uint32_t step, int n,
                 int32_t *pgl, int32_t *pgr, int32_t dl, int32_t dr)
 {
+  if (n <= 0) return;
   const int16_t * const p16 = (const int16_t *)d;
   const int8_t * const p8 = (const int8_t *)d;
   uint32_t pos = *ppos;
-  int32_t frac = (int32_t)*pfrac;
-  const int32_t si = (int32_t)(step >> 16);
-  const int32_t sf = (int32_t)(step & 0xFFFF);
+  uint32_t frac = *pfrac;
+  const uint32_t si = step >> 16;
+  const uint32_t sf = step & 0xFFFFu;
   int32_t gl = *pgl, gr = *pgr;
-  const int32_t gl8 = gl >> 8, gr8 = gr >> 8;
-
-  FM_SETF(frac);
-
-#if FM_OPT_UNROLL
   int32_t *ap = a;
-  int i = 0;
-  /* Process pairs of iterations unrolled */
-  for (; i + 1 < n; i += 2) {
-    int32_t s;
-    
-    /* Iteration 1 */
-    if (nearest) {
-      if (is8) {
-        int32_t b = p8[pos] * 256;
-        FM_SETS(b);
-      } else {
-        int32_t b = p16[pos];
-        FM_SETS(b);
-      }
-    } else {
-      if (is8) {
-        int32_t s0 = p8[pos], s1 = p8[pos + 1];
-        FM_LERP8_1(s0, s1);
-        FM_LERP8_2(s);
-      } else {
-        int32_t s0 = p16[pos], s1 = p16[pos + 1];
-        FM_LERP1A(s0, s1);
-        FM_LERP1B();
-        FM_LERP2(s);
-      }
-    }
-    
-    if (ramping) {
-      gl += dl;
-      gr += dr;
-    }
-    int32_t acc0 = ap[0];
-    FM_MAC(acc0, acc0, gl);
-    ap[0] = acc0;
-    int32_t acc1 = ap[1];
-    FM_MAC(acc1, acc1, gr);
-    ap[1] = acc1;
-    
-    ap += 2;
-    if (!bwd) {
-      FM_ADV(pos, pos, step);
-    } else {
-      FM_ADVB(pos, pos, step);
-    }
 
-    /* Iteration 2 */
-    if (nearest) {
-      if (is8) {
-        int32_t b = p8[pos] * 256;
-        FM_SETS(b);
-      } else {
-        int32_t b = p16[pos];
-        FM_SETS(b);
-      }
-    } else {
-      if (is8) {
-        int32_t s0 = p8[pos], s1 = p8[pos + 1];
-        FM_LERP8_1(s0, s1);
-        FM_LERP8_2(s);
-      } else {
-        int32_t s0 = p16[pos], s1 = p16[pos + 1];
-        FM_LERP1A(s0, s1);
-        FM_LERP1B();
-        FM_LERP2(s);
-      }
-    }
-    
-    if (ramping) {
-      gl += dl;
-      gr += dr;
-    }
-    acc0 = ap[0];
-    FM_MAC(acc0, acc0, gl);
-    ap[0] = acc0;
-    acc1 = ap[1];
-    FM_MAC(acc1, acc1, gr);
-    ap[1] = acc1;
-    
-    ap += 2;
-    if (!bwd) {
-      FM_ADV(pos, pos, step);
-    } else {
-      FM_ADVB(pos, pos, step);
-    }
-  }
-  
-  /* Handle remaining frame if n is odd */
-  if (i < n) {
-    int32_t s;
-    if (nearest) {
-      if (is8) {
-        int32_t b = p8[pos] * 256;
-        FM_SETS(b);
-      } else {
-        int32_t b = p16[pos];
-        FM_SETS(b);
-      }
-    } else {
-      if (is8) {
-        int32_t s0 = p8[pos], s1 = p8[pos + 1];
-        FM_LERP8_1(s0, s1);
-        FM_LERP8_2(s);
-      } else {
-        int32_t s0 = p16[pos], s1 = p16[pos + 1];
-        FM_LERP1A(s0, s1);
-        FM_LERP1B();
-        FM_LERP2(s);
-      }
-    }
-    
-    if (ramping) {
-      gl += dl;
-      gr += dr;
-    }
-    int32_t acc0 = ap[0];
-    FM_MAC(acc0, acc0, gl);
-    ap[0] = acc0;
-    int32_t acc1 = ap[1];
-    FM_MAC(acc1, acc1, gr);
-    ap[1] = acc1;
-    
-    if (!bwd) {
-      FM_ADV(pos, pos, step);
-    } else {
-      FM_ADVB(pos, pos, step);
-    }
-  }
-#else
+#if FM_CUSTOM_CPU
+  FM_SETF((int32_t)frac);
   while (n-- > 0) {
     int32_t s;
     if (nearest) {
-      if (is8) {
-        int32_t b = p8[pos] * 256;
-        FM_SETS(b);
-      } else {
-        int32_t b = p16[pos];
-        FM_SETS(b);
-      }
+      int32_t b = is8 ? ((int32_t)p8[pos] * 256) : (int32_t)p16[pos];
+      FM_SETS(b);
+    } else if (is8) {
+      int32_t s0 = p8[pos], s1 = p8[pos + 1];
+      FM_LERP8_1(s0, s1);
+      FM_LERP8_2(s);
     } else {
-      if (is8) {
-        int32_t s0 = p8[pos], s1 = p8[pos + 1];
-        FM_LERP8_1(s0, s1);
-        FM_LERP8_2(s);
+      int32_t s0 = p16[pos], s1 = p16[pos + 1];
+      FM_LERP1A(s0, s1);
+      FM_LERP1B();
+      FM_LERP2(s);
+    }
+    if (ramping) { gl += dl; gr += dr; }
+    int32_t acc0 = ap[0]; FM_MAC(acc0, acc0, gl); ap[0] = acc0;
+    int32_t acc1 = ap[1]; FM_MAC(acc1, acc1, gr); ap[1] = acc1;
+    ap += 2;
+    if (!bwd) { FM_ADV(pos, pos, step); } else { FM_ADVB(pos, pos, step); }
+  }
+  FM_GETF(frac);
+#else
+  const int32_t gl_s8 = gl << 8;
+  const int32_t gr_s8 = gr << 8;
+
+  if (nearest) {
+    uint32_t prev_pos = 0xFFFFFFFFu;
+    int32_t s16 = 0;
+    for (int i = 0; i < n; i++) {
+      if (pos != prev_pos) {
+        int32_t s = is8 ? ((int32_t)p8[pos] << 8) : (int32_t)p16[pos];
+        s16 = (int32_t)((uint32_t)s << 16);
+        prev_pos = pos;
+      }
+      if (ramping) {
+        gl += dl;
+        gr += dr;
+        ap[0] += fm_mulh(s16, gl << 8);
+        ap[1] += fm_mulh(s16, gr << 8);
       } else {
-        int32_t s0 = p16[pos], s1 = p16[pos + 1];
-        FM_LERP1A(s0, s1);
-        FM_LERP1B();
-        FM_LERP2(s);
+        ap[0] += fm_mulh(s16, gl_s8);
+        ap[1] += fm_mulh(s16, gr_s8);
+      }
+      ap += 2;
+      if (!bwd) {
+        uint32_t t = frac + sf;
+        frac = t & 0xFFFFu;
+        pos += si + (t >> 16);
+      } else {
+        uint32_t borrow = (frac < sf) ? 1u : 0u;
+        frac = (frac - sf) & 0xFFFFu;
+        pos -= si + borrow;
       }
     }
-
-    if (ramping) {
-      gl += dl;
-      gr += dr;
-    }
-    
-    int32_t acc0 = a[0];
-    FM_MAC(acc0, acc0, gl);
-    a[0] = acc0;
-    int32_t acc1 = a[1];
-    FM_MAC(acc1, acc1, gr);
-    a[1] = acc1;
-    
-    a += 2;
-
-    if (!bwd) {
-      FM_ADV(pos, pos, step);
-    } else {
-      FM_ADVB(pos, pos, step);
+  } else {
+    uint32_t prev_pos = pos;
+    int32_t s0 = is8 ? (int32_t)p8[pos] : (int32_t)p16[pos];
+    int32_t s1 = is8 ? (int32_t)p8[pos + 1] : (int32_t)p16[pos + 1];
+    int32_t diff = s1 - s0;
+    for (int i = 0; i < n; i++) {
+      if (pos != prev_pos) {
+        if (!bwd && pos == prev_pos + 1u) {
+          s0 = s1;
+          s1 = is8 ? (int32_t)p8[pos + 1] : (int32_t)p16[pos + 1];
+        } else if (bwd && pos + 1u == prev_pos) {
+          s1 = s0;
+          s0 = is8 ? (int32_t)p8[pos] : (int32_t)p16[pos];
+        } else {
+          s0 = is8 ? (int32_t)p8[pos] : (int32_t)p16[pos];
+          s1 = is8 ? (int32_t)p8[pos + 1] : (int32_t)p16[pos + 1];
+        }
+        diff = s1 - s0;
+        prev_pos = pos;
+      }
+      int32_t s = is8 ? ((s0 << 8) + ((diff * (int32_t)frac) >> 8))
+                      : (s0 + ((diff * (int32_t)(frac >> 1)) >> 15));
+      int32_t s16 = (int32_t)((uint32_t)s << 16);
+      if (ramping) {
+        gl += dl;
+        gr += dr;
+        ap[0] += fm_mulh(s16, gl << 8);
+        ap[1] += fm_mulh(s16, gr << 8);
+      } else {
+        ap[0] += fm_mulh(s16, gl_s8);
+        ap[1] += fm_mulh(s16, gr_s8);
+      }
+      ap += 2;
+      if (!bwd) {
+        uint32_t t = frac + sf;
+        frac = t & 0xFFFFu;
+        pos += si + (t >> 16);
+      } else {
+        uint32_t borrow = (frac < sf) ? 1u : 0u;
+        frac = (frac - sf) & 0xFFFFu;
+        pos -= si + borrow;
+      }
     }
   }
 #endif
 
-  FM_GETF(frac);
   *ppos = pos;
-  *pfrac = (uint32_t)frac;
+  *pfrac = frac;
   *pgl = gl;
   *pgr = gr;
 }
@@ -510,8 +370,14 @@ static void slow_frame(fm_voice_t *v, int32_t *a, const fm_range_t *r,
   {
     int32_t s = lerp16(s0, s1, (int32_t)v->frac);
     if (ramping) { *gl += dl; *gr += dr; }
+#if FM_CUSTOM_CPU
     a[0] += s * (*gl >> 8);
     a[1] += s * (*gr >> 8);
+#else
+    int32_t s16 = (int32_t)((uint32_t)s << 16);
+    a[0] += fm_mulh(s16, (*gl) << 8);
+    a[1] += fm_mulh(s16, (*gr) << 8);
+#endif
   }
   P = getP(v);
   P += v->dir ? -(int64_t)v->step : (int64_t)v->step;
@@ -579,9 +445,9 @@ static void mix_voice(fm_voice_t *v, int32_t *a, int n)
   int32_t tl, tr, gl, gr;
   if (vol < 0) vol = 0; else if (vol > 256) vol = 256;
   if (pan < -128) pan = -128; else if (pan > 127) pan = 127;
-  /* gain = vol * (127-pan)/255 etc., rounded, Q8 -> Q16 */
-  tl = ((vol * (127 - pan) * 257 + 32768) >> 16) << 8;
-  tr = ((vol * (pan + 128) * 257 + 32768) >> 16) << 8;
+  /* gain = vol * (127-pan)/255 etc., full Q16 precision (0..65535) */
+  tl = (vol * (127 - pan) * 257 + 128) >> 8;
+  tr = (vol * (pan + 128) * 257 + 128) >> 8;
 
   if (v->ramp == 0) { v->cur_l = tl; v->cur_r = tr; }
   if (tl == 0 && tr == 0 && v->cur_l == 0 && v->cur_r == 0 && v->ramp == 0) {
@@ -667,7 +533,7 @@ void fm_mix(int16_t *dst, int frames, fm_voice_t *voices, int nvoices)
       else advance_voice(v, n);
     }
     for (i = 0; i < cnt; i++) {
-      int32_t x = acc[i] >> 8;
+      int32_t x = (acc[i] + 128) >> 8;
       if (x > 32767) x = 32767; else if (x < -32768) x = -32768;
       dst[i] = (int16_t)x;
     }

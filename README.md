@@ -11,7 +11,9 @@ Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Min
 ### Key Features
 
 - **FPGA Hardware Acceleration (75 MHz VexRiscv RV32IM + 32 MB SDRAM + 3 MB SRAM):**
-  - **32-voice hardware TDM mixer (`HW_MIXER`)** in FPGA with SDRAM line cache — plays tracker modules and 32-voice SoundFont 2 MIDI with minimal CPU load.
+  - **32-voice hardware TDM mixer (`HW_MIXER`) + Optimized Software Mixer (`SW CPU`):** live A/B switching via `M` hotkey, `F2` Setup, or `Menu+Esc` OSD (`[HW]` / `[SW]` indicator in header).
+    - **HW FPGA Mixer v2:** 15-bit DSP48A1 gain precision, 8-entry LUTRAM demand miss FIFO, loop-wrap & partial-line prefetch, zero-click `hold_seen` clearing on voice retrigger/seek, atomic voice commits, and hardware tick-batch burst rendering (`MIX_BATCH`) into the 8192-sample DAC FIFO for 100% jitter-free rhythm at ~1–3% CPU.
+    - **SW CPU Mixer:** 48 kHz 15-bit linear interpolation (all 32 channels), full 16-bit RV32IM `mulh` gain precision, register sample caching for SDRAM reads, and zero per-sample SRAM stalls.
   - **Hardware 18-channel 4-operator OPL3 FM synthesizer (`HW-OPL3`)** in FPGA (`src/rtl/sound/opl3_fm_gen.v`) — crisp, cycle-accurate AdLib and VGM/VGZ OPL2/OPL3 playback.
   - **Dual hardware AY-3-8910 / YM2149 (Turbo Sound)** and **hardware SID 8580** in FPGA.
   - **Dual MIDI Engine:** live hot-switching between the onboard **SAM2695** General MIDI chip and the **32-voice SoundFont 2 (`.sf2`)** synthesizer on the FPGA HW Mixer (banks up to 24 MB cached in upper SDRAM so normal tracks don't evict them).
@@ -26,8 +28,9 @@ Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Min
   - `[P]` Phase Graph (Dual Phase / Stereo Lissajous)
   - `[W]` 3D Wurfel Wireframe Mode
   - `[A]` Cycle 4 analyzer color palettes
+  - `[M]` Toggle Tracker Mixer (`HW FPGA` / `SW CPU`) with instant live reload for A/B comparison
   - `[F1]` / `[H]` Built-in Help overlay (all controls & supported formats)
-  - `[F2]` Sound Banks & MIDI Synth Setup (`.sf2` and `yrw801.rom` selector, saved to `/config/cubicplayer.ini`)
+  - `[F2]` Sound Banks, MIDI Synth & Tracker Mixer Setup (`.sf2`, `yrw801.rom`, mixer mode saved to `/config/cubicplayer.ini`)
 
 ### Supported Formats (67 extensions + playlists & sound banks)
 
@@ -54,9 +57,10 @@ Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Min
 | `-` / `=` (`+`) | Volume Down / Up (0..64) |
 | `F`, `C`, `T`, `I`, `N`, `G`, `O`, `P`, `W` | Visualization modes (press again to toggle sub-mode) |
 | `A` | Cycle analyzer color palette |
+| `M` | Toggle Tracker Mixer (`HW FPGA` / `SW CPU`) with live A/B reload |
 | `F1` / `H` | Toggle Help screen |
-| `F2` | Sound Banks & MIDI Synth Setup |
-| `Menu + Esc` | Karabas OSD (Volume, MIDI Synth) |
+| `F2` | Sound Banks, MIDI Synth & Tracker Mixer Setup |
+| `Menu + Esc` | Karabas OSD (Volume, MIDI Synth, Mixer) |
 | `F12` | Soft reset player |
 
 ### Installation on Karabas (Go / Mini / Mini G)
@@ -94,7 +98,9 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
 ### Основные возможности
 
 - **Аппаратное ускорение на FPGA (75 МГц VexRiscv RV32IM + 32 МБ SDRAM + 3 МБ SRAM):**
-  - **32-голосый аппаратный TDM-микшер (`HW_MIXER`)** в FPGA с линейным кэшем SDRAM — трекерные модули и 32-голосый SoundFont 2 MIDI-синтезатор играют с минимальной нагрузкой на CPU.
+  - **32-голосый аппаратный TDM-микшер (`HW_MIXER`) + оптимизированный программный микшер (`SW CPU`):** мгновенное переключение на лету клавишей `M`, в меню `F2` или в OSD `Menu+Esc` (индикатор `[HW]` / `[SW]` в шапке).
+    - **Аппаратный микшер v2 (FPGA):** 15-битная точность громкости в DSP48A1, 8-слотовая LUTRAM-очередь кэш-промахов, предвыборка на границе петли (`loop_s`) и неполных строк, сброс `hold_seen` при перезапуске/перемотке ноты без щелчков, атомарный коммит голосов и аппаратный пакетный рендер тиков (`MIX_BATCH`) в 8192-сэмпловый DAC FIFO — идеально ровный ритм без джиттера при ~1–3% CPU.
+    - **Программный микшер (CPU):** 48 кГц с 15-битной линейной интерполяцией (на всех 32 каналах), полная 16-битная точность громкости через RV32IM `mulh`, регистровый кэш SDRAM-сэмплов и нулевые лишние записи в SRAM.
   - **Аппаратный 18-канальный 4-операторный FM-синтезатор OPL3 (`HW-OPL3`)** в FPGA (`src/rtl/sound/opl3_fm_gen.v`) — чистое воспроизведение AdLib и VGM/VGZ OPL2/OPL3.
   - **Двойной аппаратный AY-3-8910 / YM2149 (Turbo Sound)** и **аппаратный SID 8580** в FPGA.
   - **Двойной MIDI-движок:** переключение на лету между встроенным чипом **SAM2695** и **32-голосым SoundFont 2 (`.sf2`)** синтезатором на аппаратном FPGA-микшере (кэширование банка до 24 МБ в верхней области SDRAM — обычные треки его не затирают).
@@ -109,8 +115,9 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
   - `[P]` Фазовый график (Dual Phase / Lissajous)
   - `[W]` 3D Wurfel Mode
   - `[A]` Переключение 4 цветовых палитр анализаторов
+  - `[M]` Переключение трекерного микшера (`HW FPGA` / `SW CPU`) с мгновенным перезапуском трека для A/B-сравнения
   - `[F1]` / `[H]` Встроенное окно справки (клавиши управления и список всех форматов)
-  - `[F2]` Настройка звуковых банков (выбор `.sf2` и `yrw801.rom`, сохранение в `/config/cubicplayer.ini`)
+  - `[F2]` Настройка звуковых банков, MIDI-синтезатора и микшера (`.sf2`, `yrw801.rom`, режим микшера в `/config/cubicplayer.ini`)
 
 ### Поддерживаемые форматы (67 расширений + плейлисты и банки)
 
@@ -137,9 +144,10 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
 | `-` / `=` (`+`) | Уменьшить / увеличить громкость (0..64) |
 | `F`, `C`, `T`, `I`, `N`, `G`, `O`, `P`, `W` | Режимы отображения и анализаторы (повторное нажатие переключает подрежим) |
 | `A` | Сменить цветовую палитру анализаторов |
+| `M` | Переключить трекерный микшер (`HW FPGA` / `SW CPU`) с мгновенным A/B-перезапуском |
 | `F1` / `H` | Открыть / закрыть окно справки (Help) |
-| `F2` | Настройка банков `.sf2` / `yrw801.rom` и выбор MIDI-синтезатора |
-| `Menu + Esc` | Системное OSD-меню Karabas (Громкость, MIDI Synth) |
+| `F2` | Настройка банков `.sf2` / `yrw801.rom`, MIDI-синтезатора и микшера |
+| `Menu + Esc` | Системное OSD-меню Karabas (Громкость, MIDI Synth, Mixer) |
 | `F12` | Мягкий сброс плеера |
 
 ### Установка на Karabas (Go / Mini / Mini G)

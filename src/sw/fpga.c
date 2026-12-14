@@ -306,6 +306,14 @@ int fpga_chan_scope(int ch, int16_t *dst, int n) {
   return 0;
 }
 
+int fpga_tracker_mixer_kind(void) {
+  if (fpga_xm_active())  return fpga_xm_hw_active()  ? 2 : 1;
+  if (s3m_fpga_active()) return s3m_fpga_hw_active() ? 2 : 1;
+  if (it_fpga_active())  return it_fpga_hw_active()  ? 2 : 1;
+  if (xmp_fpga_active()) return xmp_fpga_hw_active() ? 2 : 1;
+  return 0;
+}
+
 const play_engine_t fpga_engine = { "FPGA", e_init, e_stop, e_ver, e_err, fpga_service, fpga_active,
                                     fpga_title, fpga_position, fpga_info, fpga_audio,
                                     fpga_get_volume, fpga_set_volume, fpga_pause, fpga_warning,

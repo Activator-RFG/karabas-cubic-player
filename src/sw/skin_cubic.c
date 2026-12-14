@@ -892,7 +892,10 @@ static void ingest_telemetry(const player_view_t *v) {
 // ---- Header (rows 0..4) & Footer (row 49) ----
 
 static void draw_header(const player_view_t *v, int full) {
-  cp_puts(0, 0, "  Cubic Player 1.0 (Karabas Edition)              ", C_WHT, C_BLU);
+  cp_puts(0, 0, "  Cubic Player 1.0 (Karabas Edition)       ", C_WHT, C_BLU);
+  if (v->hw_mixer_kind == 2)      cp_putn(43, 0, "[HW]", 7, C_LGRN, C_BLU);
+  else if (v->hw_mixer_kind == 1) cp_putn(43, 0, "[SW]", 7, C_LCYN, C_BLU);
+  else                            cp_putn(43, 0, v->hw_mixer_mode ? " HW " : " SW ", 7, C_LGRAY, C_BLU);
   char ftag[12];
   if (v->now && v->format && v->format[0]) {
     if (str_ieq(v->format, "mid") || str_ieq(v->format, "midi") || str_ieq(v->format, "rmi")) {
@@ -1025,7 +1028,7 @@ static void draw_header(const player_view_t *v, int full) {
     cp_putc(kx++, 3, (uint8_t)hk[i].k, act ? C_WHT : C_CYN, act ? C_BLU : C_BLK);
     cp_putc(kx++, 3, ' ', C_BLK, C_BLK);
   }
-  cp_putn(kx, 3, "F1:hlp F2:cfg a:pal", COLS - kx, C_DGRAY, C_BLK);
+  cp_putn(kx, 3, "m:mix F1:hlp F2:cfg", COLS - kx, C_DGRAY, C_BLK);
 
   // Row 4: Section divider
   static const char *mnames[MODE_COUNT] = {
@@ -1139,11 +1142,12 @@ static void draw_files_side_static(void) {
     " o  oscilloscopes (chan/stereo)",
     " p  stereo phase graph",
     " w  wurfel 3d mode",
+    " m  mixer (HW FPGA / SW CPU)",
     " F1/H full help  |  F2 banks",
     " fmt",
   };
   for (unsigned i = 0; i < sizeof(help) / sizeof(help[0]); i++) {
-    if (i == 11) {
+    if (i == 12) {
       cp_puts(67, 8 + (int)i, "fmt: ", C_DGRAY, C_BLK);
       cp_puts(72, 8 + (int)i, "MOD ", C_LGRN, C_BLK);
       cp_puts(76, 8 + (int)i, "XM ",  C_YEL,  C_BLK);
@@ -1965,6 +1969,17 @@ static void draw_setup(const player_view_t *v, int full) {
                                   : "< SAM2695 Onboard GM Hardware Synth   >",
           s0 ? C_WHT : (v->midi_sf2_mode ? C_LGRN : C_LGRAY), bg0);
   cp_puts(74, y, "[Left/Right/Enter]", C_DGRAY, bg0);
+  y++;
+
+  // Item 1: Tracker Mixer selector (HW FPGA vs SW CPU)
+  int s1 = (v->setup_sel == 1);
+  uint8_t bg1 = s1 ? C_BLU : C_BLK;
+  cp_fill_cells(2, y, 96, ' ', C_WHT, bg1);
+  cp_puts(3, y, "Tracker Mixer     :", s1 ? C_YEL : C_LCYN, bg1);
+  cp_puts(24, y, v->hw_mixer_mode ? "< HW FPGA Mixer (32-ch TDM, 48 kHz)   >"
+                                  : "< SW CPU Mixer (Optimized, 48 kHz)    >",
+          s1 ? C_WHT : (v->hw_mixer_mode ? C_LGRN : C_LCYN), bg1);
+  cp_puts(74, y, "[M / Left / Right]", C_DGRAY, bg1);
   y += 2;
 
   // Status block: Active SF2 bank + OPL4 ROM
@@ -2021,7 +2036,7 @@ static void draw_setup(const player_view_t *v, int full) {
     y++;
   } else {
     for (int i = 0; i < v->setup_nsf2 && y < FOOT_ROW - 12; i++) {
-      int sel = (v->setup_sel == 1 + i);
+      int sel = (v->setup_sel == 2 + i);
       int act = (v->sf2_path && str_eq(v->sf2_path, v->setup_sf2_list[i]));
       uint8_t bg = sel ? C_BLU : C_BLK;
       cp_fill_cells(2, y, 96, ' ', C_WHT, bg);
@@ -2041,7 +2056,7 @@ static void draw_setup(const player_view_t *v, int full) {
     y++;
   } else {
     for (int i = 0; i < v->setup_nrom && y < FOOT_ROW - 3; i++) {
-      int sel = (v->setup_sel == 1 + v->setup_nsf2 + i);
+      int sel = (v->setup_sel == 2 + v->setup_nsf2 + i);
       int act = (v->opl4_rom_path && str_eq(v->opl4_rom_path, v->setup_rom_list[i]));
       uint8_t bg = sel ? C_BLU : C_BLK;
       cp_fill_cells(2, y, 96, ' ', C_WHT, bg);
@@ -2051,7 +2066,7 @@ static void draw_setup(const player_view_t *v, int full) {
     }
   }
 
-  cp_putn(3, FOOT_ROW - 2, "Tip: Menu+Esc -> MIDI Synth also toggles SAM2695 / SF2 Bank. Settings saved in /config/cubicplayer.ini", 94, C_DGRAY, C_BLK);
+  cp_putn(3, FOOT_ROW - 2, "Tip: Press M anytime to A/B switch HW/SW mixer; Menu+Esc OSD also toggles Vol/MIDI/Mixer.", 94, C_DGRAY, C_BLK);
 }
 
 static void draw_help(const player_view_t *v, int full) {
@@ -2079,8 +2094,9 @@ static void draw_help(const player_view_t *v, int full) {
     { "Esc         ", "Stop playback / Close overlay" },
     { "-  /  = (+) ", "Volume Down / Up (0..64)" },
     { "F1  /  H    ", "Toggle this Help screen" },
-    { "F2          ", "Sound Banks & MIDI Synth Setup" },
-    { "Menu + Esc  ", "Karabas OSD (Vol / MIDI)" },
+    { "F2          ", "Sound Banks & Mixer Setup" },
+    { "M           ", "Toggle HW FPGA / SW CPU Mixer" },
+    { "Menu + Esc  ", "Karabas OSD (Vol/MIDI/Mixer)" },
     { "F12         ", "Soft reset Cubic Player" },
   };
   static const struct { const char *k, *d; } right_keys[] = {
@@ -2096,6 +2112,7 @@ static void draw_help(const player_view_t *v, int full) {
     { "A           ", "Cycle Analyzer Color Palette" },
     { "Enter (.sf2)", "Load SoundFont 2 bank for MIDI" },
     { "Enter (.rom)", "Load YRW801 ROM for OPL4 VGM" },
+    { "Enter (play)", "Advance to next track in dir" },
   };
   for (unsigned i = 0; i < sizeof(left_keys) / sizeof(left_keys[0]); i++) {
     cp_puts(3,  y, left_keys[i].k,  C_WHT,   C_BLK);
@@ -2112,7 +2129,7 @@ static void draw_help(const player_view_t *v, int full) {
   y += 2;
 
   static const struct { const char *cat; uint8_t col; const char *l1; const char *l2; const char *l3; } fmts[] = {
-    { "Trackers (HW Mixer):", C_LGRN,
+    { "Trackers (HW/SW)  :", C_LGRN,
       "MOD, XM, S3M, STM, IT, 669, MTM, ULT, FAR, OKT, PTM, MDL, MED, MMD0..MMD3,",
       "AMF, GDM, IMF, PSM, J2B, DBM, DIGI, RTM, STX, LIQ, MGT, SFX, UMX, DTM,",
       "EMOD, FNK, WOW, NST, M15, FLT, SYM, XMF, IMS, ABK, ICE, HMN" },

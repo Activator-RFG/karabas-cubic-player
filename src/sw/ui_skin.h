@@ -60,12 +60,14 @@ typedef struct {
   // Built-in Help & Sound Banks Setup overlays (F1/H, F2)
   int help_open;
   int setup_open;
-  int setup_sel;                // 0=MIDI Synth, 1..N=scanned SF2/ROM entries
+  int setup_sel;                // 0=MIDI Synth, 1=Tracker Mixer, 2..N=scanned SF2/ROM entries
   int setup_nslots;             // total selectable items in setup screen
   int setup_nsf2;               // number of discovered .sf2 files
   int setup_nrom;               // number of discovered .rom files
   const char (*setup_sf2_list)[96];
   const char (*setup_rom_list)[96];
+  int hw_mixer_mode;            // user preference: 1=HW FPGA, 0=SW CPU
+  int hw_mixer_kind;            // active track: 0=N/A, 1=SW CPU, 2=HW FPGA
   int midi_sf2_mode;            // 0=SAM2695, 1=SF2 Bank
   int midi_using_sf2;           // 1 if active MIDI track is playing via SF2
   const char *sf2_path;

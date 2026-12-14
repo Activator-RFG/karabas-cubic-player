@@ -1,61 +1,29 @@
 `timescale 1ns / 1ps
 `default_nettype none
 /*
- mixer_line_cache.v - two-line sample cache of the TDM mixer (M3a).
+ mixer_line_cache.v - two-line sample cache of the TDM mixer (M3a + quality fixes).
 
  32 voices x 2 lines x 16 samples x 16 bit = 2 KB (one RAMB16). A line is
- 16 samples = 32 B = 8 words of 32 bit: exactly one CTI 010 (incrementing)
- burst of player_sdram. The line number is addr >> 4: the slot is addr[4], the
- tag is addr[AW-1:5] (the upper bits of the address), plus a valid bit.
+ 16 samples = 32 B = 8 words of 32 bit: one CTI 010 burst of player_sdram.
 
- Storage (M3b-1 area pass): the line data is one RAMB16 (kg_sdpram); the tags
- and the hold-last samples are distributed RAM, not registers. The tags are two
- separate arrays (one per slot), each a single-write/single-read 32x19 LUTRAM
- (one LUT6 per bit): both slots are readable in the same cycle, so the demand
- compare and the neighbour-line compare need no second read port and no extra
- pipeline stage. Valid bits (32+32) and the hold RAM (32x16, one write, one
- asynchronous read) are also LUTRAM/registers of a few LUTs each. A single write
- source per array (fill end or the loader, muxed outside) is what lets XST infer
- LUTRAM instead of 1216 flip-flops and two 64-to-1 read muxes (~3.4k LUT).
-
- Read port: one 16-bit sample per request. The line RAM is an explicit block RAM
- (kg_sdpram, 512x32 = one RAMB16, one write port and one synchronous read), so
- data/valid appear two clocks after the request: the BRAM output register, then
- the output register of the pipeline. A miss returns the last sample that hit for
- that voice (hold-last, no silence and no click) and clears valid. A demand miss
- is counted once per line fill, not once per s0/s1 request: the second request of
- the same line finds the fill already in flight (cur/pending) and adds nothing,
- and prefetch fills are not misses. clr_stats clears the counter.
-
- Prefetch: when a read is within PREFETCH_AHEAD samples of the end of its line
- (or of the start, when bwd=1) and the neighbouring line is absent, its burst
- is queued. One burst is in flight at a time, one more request waits in the
- pending slot; a demand miss replaces a queued prefetch, so a jump is repaired
- before a look-ahead. The neighbour line is never prefetched past the end of
- the sample (smp_len) or outside the loop (loop_s/loop_e), and never wraps at
- the top of the address space.
-
- The second port writes 8 32-bit words and the tag directly: it loads the cache
- before the SDRAM path exists and serves the tests. ld_ready is low while a fill
- owns the line RAM (or is about to start); the loader must hold ld_we/ld_tag_we
- until ld_ready is high, so no load is lost. The fill and the loader share the
- single write port of the BRAM through a mux outside the RAM instance (two write
- sources in one always block kept XST from mapping the array to BRAM).
-
- Fill watchdog: if the arbiter/memory does not grant the burst or does not
- return a word within FILL_TIMEOUT clocks, the fill is aborted (the line stays
- invalid) and fill_timeout pulses, so the engine/CPU cannot hang.
-
- In the default configuration addr is a 24-bit sample address, so mem_addr is a
- 23-bit word address of the 32 MB SDRAM. A 32-byte line never crosses a row
- boundary used by player_sdram (a[9:2]).
+ Quality fixes over original M3a:
+  1. Prefetch bounds fixed: pf_fwd_ok checks nb_addr < pf_end (not nb_last < pf_end)
+     and pf_bwd_ok checks nb_last >= pf_lo (not nb_addr >= pf_lo), so partial last
+     and first cache lines of non-16-aligned samples/loops are always prefetched.
+  2. Forward loop-wrap prefetch: when reading the last line of a loop, prefetches
+     the cache line of loop_s instead of stopping, eliminating per-wrap misses.
+  3. Per-voice hold_seen clear (hold_clr_we / hold_clr_voice): clears stale hold_ram
+     on voice stop, sample base change, or seek so new note attacks never blast the
+     previous instrument's residual DC sample on a cold cache miss.
+  4. 8-entry LUTRAM demand miss FIFO + separate 1-entry prefetch slot: up to 8
+     simultaneous voice misses (chords/drums) enqueue cleanly without dropping.
 */
 module mixer_line_cache #(
 	parameter VOICES = 32,
-	parameter VOICE_AW = (VOICES <= 1) ? 1 : $clog2(VOICES),          // VOICES must be 1 << VOICE_AW
-	parameter AW = 24,               // sample address bits (16-bit samples)
-	parameter PREFETCH_AHEAD = 8,    // samples of runway before a line boundary (1..16)
-	parameter FILL_TIMEOUT = 1024    // clocks without grant/valid before abort
+	parameter VOICE_AW = (VOICES <= 1) ? 1 : $clog2(VOICES),
+	parameter AW = 24,
+	parameter PREFETCH_AHEAD = 8,
+	parameter FILL_TIMEOUT = 1024
 ) (
 	input  wire clk,
 	input  wire reset,
@@ -64,14 +32,16 @@ module mixer_line_cache #(
 	input  wire req,
 	input  wire [VOICE_AW-1:0] voice,
 	input  wire [AW-1:0] addr,
-	input  wire bwd,                 // the address walks backwards: prefetch the previous line
-	/* sample bounds of this voice, for the prefetch guard; smp_len = 0 means
-	   "no limit", loop_e > loop_s enables the loop bounds */
+	input  wire bwd,
 	input  wire [AW-1:0] smp_len,
 	input  wire [AW-1:0] loop_s,
 	input  wire [AW-1:0] loop_e,
 	output wire [15:0] data,
-	output wire valid,               // 1 = hit; 0 = miss, data holds the last valid sample
+	output wire valid,
+
+	/* clear hold_seen for a voice when it stops, seeks, or switches sample */
+	input  wire hold_clr_we,
+	input  wire [VOICE_AW-1:0] hold_clr_voice,
 
 	/* SDRAM fill port: one 8x32 burst per line, word address */
 	output reg  mem_req,
@@ -79,7 +49,7 @@ module mixer_line_cache #(
 	input  wire mem_grant,
 	input  wire mem_valid,
 	input  wire [31:0] mem_data,
-	output reg  fill_timeout,        // one-clock pulse: a fill was aborted
+	output reg  fill_timeout,
 
 	/* second port: load/test; ld_ready=0 means hold the request */
 	input  wire ld_we,
@@ -98,17 +68,13 @@ module mixer_line_cache #(
 	localparam TAG_W = AW - 5;       // addr[AW-1:5]
 	localparam LINE_WORDS = 8;       // 16 samples = 8 words of 32 bit
 	localparam [AW-1:0] ADDR_MAX = {AW{1'b1}};
+	localparam DQ_AW = 3;            // 8-entry demand miss FIFO
+	localparam DQ_W  = VOICE_AW + 1 + TAG_W;
 
 	// ---- line and tag storage ----------------------------------------------
 	wire [VOICE_AW+3:0] raddr = {voice, addr[4], addr[3:1]};
 	wire [31:0] line_q;
 
-	/* {voice, slot, word[2:0]}, 8 words of two samples per line: 512x32, one
-	   RAMB16. The explicit kg_sdpram keeps the array out of LUTRAM (an inferred
-	   array with two write sources and a registered asynchronous read became
-	   27k LUTs and 0 BRAM); its write port is shared by the fill and the loader
-	   with the mux outside the instance (fill_we/waddr/wdata are assigned below,
-	   where the fill state is declared). */
 	wire fill_we;
 	wire ld_ram_we;
 	wire [VOICE_AW+3:0] waddr;
@@ -119,9 +85,6 @@ module mixer_line_cache #(
 		.clkb(clk), .enb(req), .addrb(raddr), .doutb(line_q)
 	);
 
-	/* one tag array per slot: each is a single-write, single-read 32x19
-	   distributed RAM (one LUT6 per bit), so both slots are readable in the
-	   same cycle without a second read port and without a pipeline stage */
 	(* ram_style = "distributed" *) reg [TAG_W-1:0] tag_ram0 [0:VOICES-1];
 	(* ram_style = "distributed" *) reg [TAG_W-1:0] tag_ram1 [0:VOICES-1];
 	reg [VOICES-1:0] valid0, valid1;
@@ -137,14 +100,12 @@ module mixer_line_cache #(
 	// ---- read pipeline: BRAM output register + output register, two clocks --
 	reg s1_hit, s1_half;
 	reg [VOICE_AW-1:0] s1_voice;
+	reg [AW-1:0] s1_addr, s1_smp_len, s1_loop_s, s1_loop_e;
+	reg s1_bwd;
 	reg s2_hit, s2_half;
 	reg [VOICE_AW-1:0] s2_voice;
 	reg [31:0] s2_data;
-	/* hold-last sample per voice: distributed RAM (no reset, zero at power-up and
-	   in simulation via the initial block), one write and one asynchronous read.
-	   A reset on a running system cannot clear the RAM itself; hold_seen makes
-	   the read return 0 until the voice has hit once after the reset, which is
-	   exactly the old "reset clears hold" behaviour. */
+
 	(* ram_style = "distributed" *) reg [15:0] hold_ram [0:VOICES-1];
 	reg [VOICES-1:0] hold_seen;
 	integer hi;
@@ -157,7 +118,10 @@ module mixer_line_cache #(
 	always @(posedge clk) begin
 		if (hold_we) hold_ram[hold_waddr] <= hold_wdata;
 		if (reset) hold_seen <= 0;
-		else if (hold_we) hold_seen[hold_waddr] <= 1'b1;
+		else begin
+			if (hold_we) hold_seen[hold_waddr] <= 1'b1;
+			if (hold_clr_we) hold_seen[hold_clr_voice] <= 1'b0;
+		end
 	end
 
 	wire [15:0] hit_sample = s2_half ? s2_data[31:16] : s2_data[15:0];
@@ -171,6 +135,11 @@ module mixer_line_cache #(
 			s1_hit <= 1'b0;
 			s1_half <= 1'b0;
 			s1_voice <= 0;
+			s1_addr <= 0;
+			s1_bwd <= 1'b0;
+			s1_smp_len <= 0;
+			s1_loop_s <= 0;
+			s1_loop_e <= 0;
 			s2_hit <= 1'b0;
 			s2_half <= 1'b0;
 			s2_voice <= 0;
@@ -179,49 +148,71 @@ module mixer_line_cache #(
 			s1_hit <= req && hit;
 			s1_half <= addr[0];
 			s1_voice <= voice;
+			if (req) begin
+				s1_addr <= addr;
+				s1_bwd <= bwd;
+				s1_smp_len <= smp_len;
+				s1_loop_s <= loop_s;
+				s1_loop_e <= loop_e;
+			end
 			s2_hit <= s1_hit;
 			s2_half <= s1_half;
 			s2_voice <= s1_voice;
-			s2_data <= line_q;               // kg_sdpram output register (1 clock)
+			s2_data <= line_q;
 		end
 	end
 
-	// ---- prefetch decision -------------------------------------------------
-	wire [AW-1:0] line_base = {addr[AW-1:4], 4'b0000};
-	wire [AW-1:0] nb_addr = bwd ? (line_base - 16) : (line_base + 16);
-	wire pf_loop = (loop_e > loop_s);
-	wire [AW-1:0] pf_lo = pf_loop ? loop_s : {AW{1'b0}};
-	/* the prefetch never crosses either the sample end or the loop end */
-	wire [AW-1:0] pf_end = (pf_loop && ((smp_len == 0) || (loop_e < smp_len)))
-	                     ? loop_e : smp_len;
-	wire pf_end_known = (smp_len != 0) || pf_loop;
-	wire [AW:0] nb_last = {1'b0, nb_addr} + {{(AW-4){1'b0}}, 4'd15};
-	/* the neighbouring line must be complete: forward it must end before the
-	   sample/loop end (this is exactly addr <= (1<<AW)-17 for the last line),
-	   backward it must start at/after the loop start */
-	wire pf_fwd_ok = (addr <= (ADDR_MAX - 16)) &&
-	                 (!pf_end_known || (nb_last < {1'b0, pf_end}));
-	wire pf_bwd_ok = (line_base >= 16) && (nb_addr >= pf_lo);
-	wire nb_ok = bwd ? pf_bwd_ok : pf_fwd_ok;
+	// ---- prefetch decision (pipelined on s1_* to break ext_addr timing path) -
+	wire [AW-1:0] line_base = {s1_addr[AW-1:4], 4'b0000};
+	wire [AW-5:0] line_idx  = s1_addr[AW-1:4];
+	wire [AW-1:0] fwd_next  = {line_idx + {{(AW-5){1'b0}}, 1'b1}, 4'b0000};
+	wire [AW-1:0] bwd_next  = {line_idx - {{(AW-5){1'b0}}, 1'b1}, 4'b0000};
+	wire pf_loop = (s1_loop_e > s1_loop_s);
+	wire [AW-1:0] pf_lo = pf_loop ? s1_loop_s : {AW{1'b0}};
+	wire [AW-1:0] pf_end = (pf_loop && ((s1_smp_len == 0) || (s1_loop_e < s1_smp_len)))
+	                     ? s1_loop_e : s1_smp_len;
+	wire pf_end_known = (s1_smp_len != 0) || pf_loop;
+
+	/* On the last line of a forward loop, prefetch loop_s's line instead of
+	   stopping at loop_e (eliminates per-wrap cache miss). */
+	wire pf_wrap_fwd = !s1_bwd && pf_loop &&
+	                   ((&line_idx) || (fwd_next >= s1_loop_e));
+	wire [AW-1:0] nb_addr = s1_bwd      ? bwd_next :
+	                        pf_wrap_fwd ? {s1_loop_s[AW-1:4], 4'b0000} :
+	                                      fwd_next;
+	wire [AW-1:0] nb_last = {nb_addr[AW-1:4], 4'b1111};
+
+	/* A neighbouring line is valid if ANY of its 16 samples falls inside the
+	   sample/loop bounds: forward fwd_next < pf_end, backward nb_last >= pf_lo. */
+	wire pf_fwd_ok = pf_wrap_fwd ||
+	                 (!(&line_idx) && (!pf_end_known || (fwd_next < pf_end)));
+	wire pf_bwd_ok = (line_idx != 0) && (nb_last >= pf_lo);
+	wire nb_ok = s1_bwd ? pf_bwd_ok : pf_fwd_ok;
 
 	wire [TAG_W-1:0] nb_tag = nb_addr[AW-1:5];
 	wire nb_slot = nb_addr[4];
-	wire [TAG_W-1:0] nb_q = nb_slot ? tag1_q : tag0_q;
-	wire nb_valid = nb_slot ? valid1[voice] : valid0[voice];
+	wire [TAG_W-1:0] nb_q = nb_slot ? tag_ram1[s1_voice] : tag_ram0[s1_voice];
+	wire nb_valid = nb_slot ? valid1[s1_voice] : valid0[s1_voice];
 	wire nb_present = nb_valid && (nb_q == nb_tag);
-	wire nb_ofs_ok = bwd ? (addr[3:0] < PREFETCH_AHEAD)
-	                     : (addr[3:0] >= (16 - PREFETCH_AHEAD));
-	wire prefetch = req && hit && nb_ok && nb_ofs_ok && !nb_present;
+	wire nb_ofs_ok = s1_bwd ? (s1_addr[3:0] < PREFETCH_AHEAD)
+	                        : (pf_wrap_fwd || (s1_addr[3:0] >= (16 - PREFETCH_AHEAD)));
+	wire prefetch = s1_hit && nb_ok && nb_ofs_ok && !nb_present;
 
-	// ---- fill engine: one burst of 8 words in flight, one pending slot ----
+	// ---- fill engine: 8-entry demand FIFO + 1-entry prefetch slot ----------
 	localparam [1:0] F_IDLE = 2'd0, F_REQ = 2'd1, F_DATA = 2'd2;
 
 	reg [1:0] fst;
-	reg p_valid;
-	reg p_demand;
-	reg [VOICE_AW-1:0] p_voice;
-	reg p_slot;
-	reg [TAG_W-1:0] p_tag;
+	(* ram_style = "distributed" *) reg [DQ_W-1:0] dq_ram [0:(1 << DQ_AW) - 1];
+	reg [DQ_AW-1:0] dq_wr, dq_rd;
+	reg [DQ_AW:0]   dq_cnt;
+	reg [VOICE_AW-1:0] dq_last_voice;
+	reg                dq_last_slot;
+	reg [TAG_W-1:0]    dq_last_tag;
+
+	reg                pf_valid;
+	reg [VOICE_AW-1:0] pf_voice;
+	reg                pf_slot;
+	reg [TAG_W-1:0]    pf_tag;
 
 	reg [VOICE_AW-1:0] f_voice;
 	reg f_slot;
@@ -229,21 +220,24 @@ module mixer_line_cache #(
 	reg [2:0] f_word;
 	reg [15:0] f_timer;
 
-	wire popped = (fst == F_IDLE) && p_valid;
+	wire [DQ_W-1:0] dq_head = dq_ram[dq_rd];
+	wire [VOICE_AW-1:0] dq_h_voice = dq_head[DQ_W-1 : TAG_W+1];
+	wire                dq_h_slot  = dq_head[TAG_W];
+	wire [TAG_W-1:0]    dq_h_tag   = dq_head[TAG_W-1 : 0];
 
-	/* a miss is a line, not a request: count the start of a demand fill only
-	   (prefetch fills and the second s0/s1 request of the same line add nothing) */
-	wire demand_fill = popped && p_demand;
+	wire dq_pop = (fst == F_IDLE) && (dq_cnt != 0);
+	wire pf_pop = (fst == F_IDLE) && (dq_cnt == 0) && pf_valid;
+	wire popped = dq_pop || pf_pop;
+	wire [VOICE_AW-1:0] pop_voice = dq_pop ? dq_h_voice : pf_voice;
+	wire                pop_slot  = dq_pop ? dq_h_slot  : pf_slot;
+	wire [TAG_W-1:0]    pop_tag   = dq_pop ? dq_h_tag   : pf_tag;
 
-	/* the load port may write only when no fill owns the RAM and none starts
-	   in this cycle, so ld_we/ld_tag_we are never silently dropped */
-	assign ld_ready = (fst == F_IDLE) && !p_valid;
+	wire demand_fill = dq_pop;
 
-	/* one write port for the fill and the loader (see "line and tag storage") */
+	assign ld_ready = (fst == F_IDLE) && (dq_cnt == 0) && !pf_valid;
+
 	assign fill_we = (fst == F_DATA) && mem_valid;
 
-	/* tag write port: the fill end or the loader, one source per slot array, so
-	   each array keeps a single write port and XST infers distributed RAM */
 	wire fill_tag_we = (fst == F_DATA) && mem_valid && (f_word == 3'd7);
 	wire tag_we = fill_tag_we || (ld_tag_we && ld_ready);
 	wire [VOICE_AW-1:0] tag_wvoice = fill_tag_we ? f_voice : ld_voice;
@@ -255,14 +249,22 @@ module mixer_line_cache #(
 	                       : {ld_voice, ld_slot, ld_word};
 	assign wdata = fill_we ? mem_data : ld_wdata;
 
-	wire cur_is_req = (fst != F_IDLE) && (f_voice == voice) &&
-	                  (f_slot == req_slot) && (f_tag == req_tag);
-	wire pend_is_req = p_valid && (p_voice == voice) &&
-	                   (p_slot == req_slot) && (p_tag == req_tag);
-	wire cur_is_nb = (fst != F_IDLE) && (f_voice == voice) &&
-	                 (f_slot == nb_slot) && (f_tag == nb_tag);
-	wire pend_is_nb = p_valid && (p_voice == voice) &&
-	                  (p_slot == nb_slot) && (p_tag == nb_tag);
+	wire cur_is_req  = (fst != F_IDLE) && (f_voice == voice) &&
+	                   (f_slot == req_slot) && (f_tag == req_tag);
+	wire last_is_req = (dq_cnt != 0) && (dq_last_voice == voice) &&
+	                   (dq_last_slot == req_slot) && (dq_last_tag == req_tag);
+	wire pf_is_req   = pf_valid && (pf_voice == voice) &&
+	                   (pf_slot == req_slot) && (pf_tag == req_tag);
+
+	wire cur_is_nb   = (fst != F_IDLE) && (f_voice == s1_voice) &&
+	                   (f_slot == nb_slot) && (f_tag == nb_tag);
+	wire last_is_nb  = (dq_cnt != 0) && (dq_last_voice == s1_voice) &&
+	                   (dq_last_slot == nb_slot) && (dq_last_tag == nb_tag);
+	wire pf_is_nb    = pf_valid && (pf_voice == s1_voice) &&
+	                   (pf_slot == nb_slot) && (pf_tag == nb_tag);
+
+	wire dq_full = (dq_cnt == (1 << DQ_AW)) && !dq_pop;
+	wire dq_push = req && !hit && !cur_is_req && !last_is_req && !dq_full;
 
 	always @(posedge clk) begin
 		if (reset) begin
@@ -270,11 +272,16 @@ module mixer_line_cache #(
 			mem_req <= 1'b0;
 			mem_addr <= 0;
 			fill_timeout <= 1'b0;
-			p_valid <= 1'b0;
-			p_demand <= 1'b0;
-			p_voice <= 0;
-			p_slot <= 1'b0;
-			p_tag <= 0;
+			dq_wr <= 0;
+			dq_rd <= 0;
+			dq_cnt <= 0;
+			dq_last_voice <= 0;
+			dq_last_slot <= 1'b0;
+			dq_last_tag <= 0;
+			pf_valid <= 1'b0;
+			pf_voice <= 0;
+			pf_slot <= 1'b0;
+			pf_tag <= 0;
 			f_voice <= 0;
 			f_slot <= 1'b0;
 			f_tag <= 0;
@@ -289,14 +296,13 @@ module mixer_line_cache #(
 			case (fst)
 				F_IDLE: begin
 					f_timer <= 16'd0;
-					if (p_valid) begin
-						f_voice <= p_voice;
-						f_slot <= p_slot;
-						f_tag <= p_tag;
+					if (popped) begin
+						f_voice <= pop_voice;
+						f_slot <= pop_slot;
+						f_tag <= pop_tag;
 						f_word <= 3'd0;
-						mem_addr <= {p_tag, p_slot, 3'b000};
+						mem_addr <= {pop_tag, pop_slot, 3'b000};
 						mem_req <= 1'b1;
-						p_valid <= 1'b0;
 						fst <= F_REQ;
 					end
 				end
@@ -331,14 +337,16 @@ module mixer_line_cache #(
 				default: fst <= F_IDLE;
 			endcase
 
-			/* a fill starts by killing the valid bit: no stale hit while the
-			   8 words are being overwritten (the tag is written at the end) */
+			if (dq_pop) dq_rd <= dq_rd + 1'b1;
+			if (pf_pop) pf_valid <= 1'b0;
+
+			/* kill valid bit at fill start so no stale hit occurs mid-burst */
 			if (popped) begin
-				if (p_slot) valid1[p_voice] <= 1'b0;
-				else        valid0[p_voice] <= 1'b0;
+				if (pop_slot) valid1[pop_voice] <= 1'b0;
+				else          valid0[pop_voice] <= 1'b0;
 			end
 
-			/* tag/valid: written when the last word of the burst lands */
+			/* tag/valid written when last word of burst lands */
 			if (tag_we) begin
 				if (tag_wslot) begin
 					tag_ram1[tag_wvoice] <= tag_wdata;
@@ -349,36 +357,28 @@ module mixer_line_cache #(
 				end
 			end
 
-			/* enqueue: a demand miss outranks a prefetch; the slot is free when
-			   the engine pops it in this same cycle (the case above captured it) */
-			if (req) begin
-				if (!hit) begin
-					if (!cur_is_req) begin
-						if (pend_is_req) begin
-							if (!p_demand) p_demand <= 1'b1;
-						end else if (!p_valid || popped) begin
-							p_valid <= 1'b1;
-							p_demand <= 1'b1;
-							p_voice <= voice;
-							p_slot <= req_slot;
-							p_tag <= req_tag;
-						end else if (!p_demand) begin
-							/* a demand replaces a queued prefetch of another line */
-							p_demand <= 1'b1;
-							p_voice <= voice;
-							p_slot <= req_slot;
-							p_tag <= req_tag;
-						end
-					end
-				end else if (prefetch) begin
-					if (!cur_is_nb && !pend_is_nb && (!p_valid || popped)) begin
-						p_valid <= 1'b1;
-						p_demand <= 1'b0;
-						p_voice <= voice;
-						p_slot <= nb_slot;
-						p_tag <= nb_tag;
-					end
-				end
+			/* demand FIFO push */
+			if (dq_push) begin
+				dq_ram[dq_wr] <= {voice, req_slot, req_tag};
+				dq_wr <= dq_wr + 1'b1;
+				dq_last_voice <= voice;
+				dq_last_slot <= req_slot;
+				dq_last_tag <= req_tag;
+				if (pf_is_req) pf_valid <= 1'b0;
+			end
+
+			case ({dq_push, dq_pop})
+				2'b10: dq_cnt <= dq_cnt + 1'b1;
+				2'b01: dq_cnt <= dq_cnt - 1'b1;
+				default: ;
+			endcase
+
+			/* prefetch slot enqueue */
+			if (prefetch && !cur_is_nb && !last_is_nb && !pf_is_nb && (!pf_valid || pf_pop)) begin
+				pf_valid <= 1'b1;
+				pf_voice <= s1_voice;
+				pf_slot <= nb_slot;
+				pf_tag <= nb_tag;
 			end
 
 			if (clr_stats)

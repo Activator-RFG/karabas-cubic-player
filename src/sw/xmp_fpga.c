@@ -110,6 +110,7 @@ unsigned char xmp_hw_seek_mark[XMP_HW_VOICES];
 static int xmp_hw = 0;
 static int xmp_hw_ready = 0;
 static int xmp_hw_paused = 0;
+static int xmp_hw_batch = 0;
 static int xmp_hw_nsmp = 0;
 static xmp_hw_smp_t xmp_hw_smp[XMP_HW_MAXSMP];
 static xmp_hw_voice_t xmp_hw_v[XMP_HW_VOICES];
@@ -161,6 +162,7 @@ static int xmp_hw_wait_idle(void) {
 
 static int xmp_hw_probe(void) {
   int ok;
+  if (!audio_hw_mixer_enabled()) return 0;
   xmp_hw_wait_clear();
   MIX_CTRL = 1;
   ok = (MIX_CTRL & 1u) != 0;
@@ -309,8 +311,9 @@ static void xmp_hw_build(int i, uint32_t *w) {
   if (tl > 0x7FFF) tl = 0x7FFF;
   if (tr > 0x7FFF) tr = 0x7FFF;
 
-  int32_t cur_l = xmp_hw_act[i] ? (int32_t)xmp_hw_gl[i] : 0;
-  int32_t cur_r = xmp_hw_act[i] ? (int32_t)xmp_hw_gr[i] : 0;
+  int need_seek = v->seek || !xmp_hw_act[i];
+  int32_t cur_l = (xmp_hw_act[i] && !need_seek) ? (int32_t)xmp_hw_gl[i] : 0;
+  int32_t cur_r = (xmp_hw_act[i] && !need_seek) ? (int32_t)xmp_hw_gr[i] : 0;
 
   int ramp = XMP_HW_RAMP;
   if (xmp_hw_frames && ramp > (int)xmp_hw_frames) ramp = (int)xmp_hw_frames;
@@ -326,7 +329,6 @@ static void xmp_hw_build(int i, uint32_t *w) {
   xmp_hw_gr[i] = (uint16_t)tr;
 
   double scale = 65536.0 / (double)(1u << k);
-  int need_seek = v->seek || !xmp_hw_act[i];
   if (need_seek) {
     double p = v->pos;
     if (p < 0.0) p = 0.0;
@@ -355,6 +357,10 @@ static void xmp_hw_commit_voice(int i, const uint32_t *w, int force_all) {
     if (need4) xmp_hw_commit_word(i, 4, w[4]);
     return;
   }
+  if (force_all && xmp_hw_act[i]) {
+    xmp_hw_commit_word(i, 4, 0);
+    need4 = 1;
+  }
   for (int k = 0; k < 8; k++) {
     if (k == 4) continue;
     if (force_all || !(xmp_hw_have[i] & (1u << k)) || xmp_hw_shadow[i][k] != w[k])
@@ -365,6 +371,10 @@ static void xmp_hw_commit_voice(int i, const uint32_t *w, int force_all) {
 
 static void xmp_hw_commit(int force_all) {
   uint32_t w[8];
+  if (!xmp_hw_batch) {
+    MIX_CTRL = 5;
+    xmp_hw_wait_idle();
+  }
   for (int i = 0; i < XMP_HW_VOICES; i++) {
     int f = force_all || xmp_hw_v[i].seek || (xmp_hw_v[i].active && !xmp_hw_act[i]);
     if (f) xmp_hw_have[i] = 0;
@@ -372,6 +382,7 @@ static void xmp_hw_commit(int force_all) {
     xmp_hw_commit_voice(i, w, f);
     xmp_hw_act[i] = (uint8_t)(w[4] & 1u);
   }
+  if (!xmp_hw_batch) MIX_CTRL = 1;
 }
 
 static void xmp_hw_setup(void) {
@@ -399,7 +410,9 @@ static void xmp_hw_setup(void) {
   }
   memset(xmp_hw_v, 0, sizeof(xmp_hw_v));
   xmp_hw_ready = 1;
+  xmp_hw_batch = (MIX_BATCH & 0x80000000u) != 0;
   MIX_CTRL = 1;
+  if (xmp_hw_batch) MIX_BATCH = 0;
 }
 
 static void xmp_hw_stop(void) {
@@ -407,6 +420,10 @@ static void xmp_hw_stop(void) {
   xmp_hw_ready = 0;
   xmp_hw_paused = 0;
   xmp_hw_frames_seen = 0;
+  if (xmp_hw_batch) {
+    MIX_BATCH = 0;
+    xmp_hw_wait_idle();
+  }
   MIX_CTRL = 0;
 }
 
@@ -415,6 +432,7 @@ static void xmp_hw_pause(int on) {
   if (on) {
     if (xmp_hw_paused) return;
     xmp_hw_paused = 1;
+    if (xmp_hw_batch) MIX_BATCH = 0;
     MIX_CTRL = 1;
     xmp_hw_wait_idle();
     MIX_CTRL = 0;
@@ -424,6 +442,7 @@ static void xmp_hw_pause(int on) {
     xmp_hw_paused = 0;
     for (int i = 0; i < XMP_HW_VOICES; i++) xmp_hw_have[i] = 0;
     MIX_CTRL = 1;
+    if (xmp_hw_batch) MIX_BATCH = 0;
     xmp_hw_commit(1);
     xmp_hw_frames_seen = MIX_FRAMES;
     xmp_hw_next_us = R_US;
@@ -494,6 +513,9 @@ static void xmp_hw_tick(void) {
   xmp_publish_frame();
   xmp_hw_frames = (uint32_t)(xmp_hw_last_ticksize > 0 ? xmp_hw_last_ticksize : 960);
   xmp_hw_commit(0);
+  if (xmp_hw_batch && xmp_active) {
+    MIX_BATCH = (uint32_t)(xmp_hw_frames & 0xFFFFu);
+  }
 
   xmp_hw_frac_us += (uint64_t)xmp_hw_frames * 1000000u;
   xmp_hw_next_us += (uint32_t)(xmp_hw_frac_us / 48000u);
@@ -574,14 +596,14 @@ int xmp_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progres
 
 #if IT_HW_MIX
   xmp_hw = 0;
-  if (xmp_hw_prepare_samples(xmp_mi.mod) && xmp_hw_probe()) {
+  if (xmp_hw_probe() && xmp_hw_prepare_samples(xmp_mi.mod)) {
     xmp_hw = 1;
     xmp_hw_bypass = 1;
     xmp_mixrate = 48000u;
     xmp_set_player(xmp_ctx, XMP_PLAYER_VOICES, XMP_HW_VOICES);
   } else {
     xmp_hw_bypass = 0;
-    xmp_mixrate = (chn <= 12) ? 32000u : 24000u;
+    xmp_mixrate = (chn <= 8) ? 48000u : (chn <= 16) ? 32000u : 24000u;
   }
 #else
   xmp_hw = 0;
@@ -648,11 +670,19 @@ void xmp_fpga_service(void) {
 
 #if IT_HW_MIX
   if (xmp_hw) {
-    uint32_t now = R_US;
-    int guard = 0;
-    while ((int32_t)(now - xmp_hw_next_us) >= 0 && guard++ < 2) {
-      xmp_hw_tick();
-      if (!xmp_active) break;
+    if (xmp_hw_batch) {
+      int guard = 0;
+      while (!(MIX_BATCH & 0x1FFFFu) && audio_free() >= 4096 && guard++ < 4) {
+        xmp_hw_tick();
+        if (!xmp_active) break;
+      }
+    } else {
+      uint32_t now = R_US;
+      int guard = 0;
+      while ((int32_t)(now - xmp_hw_next_us) >= 0 && guard++ < 2) {
+        xmp_hw_tick();
+        if (!xmp_active) break;
+      }
     }
     if (xmp_active) {
       uint32_t fnow = MIX_FRAMES;
@@ -715,6 +745,13 @@ void xmp_fpga_service(void) {
 }
 
 int xmp_fpga_active(void) { return xmp_active; }
+int xmp_fpga_hw_active(void) {
+#if IT_HW_MIX
+  return xmp_active && xmp_hw;
+#else
+  return 0;
+#endif
+}
 int xmp_fpga_finished(void) { return xmp_ended; }
 const char *xmp_fpga_error(void) { return xmp_err; }
 const char *xmp_fpga_title(void) { return xmp_title; }

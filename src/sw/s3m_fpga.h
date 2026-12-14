@@ -7,6 +7,7 @@
 int s3m_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progress);
 void s3m_fpga_service(void);
 int s3m_fpga_active(void);
+int s3m_fpga_hw_active(void);
 int s3m_fpga_finished(void);
 void s3m_fpga_stop(void);
 const char *s3m_fpga_error(void);

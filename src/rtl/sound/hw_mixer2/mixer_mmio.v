@@ -78,6 +78,7 @@ module mixer_mmio #(
 
 	/* control state for the SoC: 0 = muted, no ticks and no FIFO writes */
 	output wire enabled,
+	output wire freeze,
 	output wire clr_stats,
 
 	/* line-cache read port, forwarded from the core (USE_EXT_SAMPLES=1) */
@@ -90,6 +91,8 @@ module mixer_mmio #(
 	output wire [EXT_AW-1:0] cs_loop_e,
 	input  wire [15:0] cs_data,
 	input  wire cs_valid,
+	output wire hold_clr_we,
+	output wire [VOICE_AW-1:0] hold_clr_voice,
 
 	output wire signed [15:0] out_l,
 	output wire signed [15:0] out_r,
@@ -106,6 +109,7 @@ module mixer_mmio #(
 	reg [STATE_AW-1:0] idx_pend;
 	reg [31:0] shadow_pend;
 	reg ctrl_en;
+	reg ctrl_freeze;
 	reg eng_clr;
 
 	/* M3b-1b: clear the stale voice table (word 4 of every voice). */
@@ -113,6 +117,7 @@ module mixer_mmio #(
 	reg [VOICE_AW-1:0] scan_v;
 
 	assign enabled   = ctrl_en && !scan;
+	assign freeze    = ctrl_freeze;
 	assign clr_stats = eng_clr;
 
 	reg cfg_we;
@@ -142,6 +147,7 @@ module mixer_mmio #(
 		.cs_req(cs_req), .cs_voice(cs_voice), .cs_addr(cs_addr),
 		.cs_bwd(cs_bwd), .cs_len(cs_len), .cs_loop_s(cs_loop_s),
 		.cs_loop_e(cs_loop_e), .cs_data(cs_data), .cs_valid(cs_valid),
+		.hold_clr_we(hold_clr_we), .hold_clr_voice(hold_clr_voice),
 		.live_pos_addr(live_pos_addr), .live_flags_addr(live_flags_addr),
 		.live_pos(core_live_pos), .live_flags(core_live_flags),
 		.clr_stats(eng_clr),
@@ -169,6 +175,7 @@ module mixer_mmio #(
 			idx_pend <= 0;
 			shadow_pend <= 0;
 			ctrl_en <= 1'b0;
+			ctrl_freeze <= 1'b0;
 			scan <= 1'b1;            /* the BRAM is not reset: wipe word 4 first */
 			scan_v <= 0;
 		end else begin
@@ -186,6 +193,7 @@ module mixer_mmio #(
 					end
 					3'd4: begin
 						ctrl_en <= wdat[0];
+						ctrl_freeze <= wdat[2] && wdat[0];
 						/* 1 -> 0: the mixer is muted from now on, wipe the voice table
 						   so that a later enable cannot resurrect a stale voice */
 						if (ctrl_en && !wdat[0]) begin
@@ -231,7 +239,7 @@ module mixer_mmio #(
 			              fill_timeout, commit_lost,
 			              core_live_flags[3], pending, core_busy};
 			3'd3: rdat = {31'd0, pending};
-			3'd4: rdat = {31'd0, ctrl_en};
+			3'd4: rdat = {29'd0, ctrl_freeze, 1'b0, ctrl_en};
 			3'd5: rdat = 32'd0;
 			3'd6: rdat = core_live_pos;
 			default: rdat = core_frames;

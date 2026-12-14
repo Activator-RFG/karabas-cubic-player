@@ -1635,6 +1635,7 @@ static uint32_t xm_hw_frames_seen;      /* MIX_FRAMES value already applied to p
 static uint64_t xm_hw_frac_us;
 static int      xm_hw_tick_open;
 static int      xm_hw_paused;           /* xm_hw_pause() really muted the mixer */
+static int      xm_hw_batch;            /* 1 = HW MIX_BATCH (0x10C) jitter-free FIFO burst mode */
 static int      xm_hw_lost_done;        /* commit_lost already retried (sticky bit) */
 static uint16_t xm_hw_commits;
 static uint16_t xm_hw_late;             /* ticks the sequencer ran behind the engine */
@@ -1750,10 +1751,9 @@ static void xm_hw_build(int i, uint32_t *w)
   tl = xm_hw_gain(ch->lgain, og);
   tr = xm_hw_gain(ch->rgain, og);
 
-  /* the current gain is the previous target: a 63-frame ramp completes inside
-     one tick, so the mixer has already snapped to word 6 */
-  cur_l = xm_hw_act[i] ? (int32_t)xm_hw_gl[i] : 0;
-  cur_r = xm_hw_act[i] ? (int32_t)xm_hw_gr[i] : 0;
+  /* the current gain is the previous target unless this is a new note/seek */
+  cur_l = (xm_hw_act[i] && !xm_hw_seek[i]) ? (int32_t)xm_hw_gl[i] : 0;
+  cur_r = (xm_hw_act[i] && !xm_hw_seek[i]) ? (int32_t)xm_hw_gr[i] : 0;
 
   ramp = XM_HW_RAMP;
   if (xm_hw_frames && ramp > (int)xm_hw_frames) ramp = (int)xm_hw_frames;
@@ -1792,6 +1792,12 @@ static void xm_hw_commit_voice(int i, const uint32_t *w)
     if (need4) xm_hw_commit_word(i, 4, w[4]);
     return;
   }
+  /* New note / sample switch on an already-active voice: mute first so
+     the RTL clears hold_seen and never mixes half-updated state */
+  if (xm_hw_seek[i] && xm_hw_act[i]) {
+    xm_hw_commit_word(i, 4, 0);
+    need4 = 1;
+  }
   for (k = 0; k < 8; k++) {
     if (k == 4) continue;
     if (!(xm_hw_have[i] & (1u << k)) || xm_hw_shadow[i][k] != w[k])
@@ -1804,6 +1810,10 @@ static void xm_hw_commit(void)
 {
   uint32_t w[8];
   int total = 0, retry = 0, pass;
+  if (!xm_hw_batch) {
+    MIX_CTRL = 5;
+    xm_hw_wait_idle();
+  }
   for (pass = 0; pass < 2; pass++) {
     xm_hw_commits = 0;
     for (int i = 0; i < XM_HW_VOICES; i++) {
@@ -1812,17 +1822,13 @@ static void xm_hw_commit(void)
       xm_hw_act[i] = (uint8_t)(w[4] & 1u);
     }
     total += xm_hw_commits;
-    /* A commit word can be lost while the previous one is pending. Retry once
-       with an empty shadow. Do NOT write MIX_ENGINE=1 here: it also clears
-       frames/dropped/timeouts, which the position sync and diagnostics need.
-       commit_lost is sticky and has no other reset in the register map, so a
-       second loss is only visible until the next setup/pause reset. */
     if (!(MIX_STATUS & 8u)) break;
     if (retry || xm_hw_lost_done) break;
     retry = 1;
     xm_hw_lost_done = 1;
     for (int i = 0; i < XM_HW_VOICES; i++) xm_hw_have[i] = 0;
   }
+  if (!xm_hw_batch) MIX_CTRL = 1;
   xm_hw_commits = (uint16_t)(total > 0xFFFF ? 0xFFFF : total);
 }
 
@@ -1924,10 +1930,12 @@ static void xm_hw_tick(void)
   int i, frames;
 
   if (xm_hw_tick_open) {
-    /* Advance by the frames the engine really accepted (0xFC), not by wall
-       clock: a FIFO stall, a disabled mixer or a held frame then keeps the
-       software positions in step with the FPGA ones. */
-    xm_hw_advance((int) xm_hw_played());
+    if (xm_hw_batch) {
+      xm_hw_advance((int)xm_hw_frames);
+      xm_hw_frames_seen = MIX_FRAMES;
+    } else {
+      xm_hw_advance((int) xm_hw_played());
+    }
   }
 
   for (i = 0; i < XM_HW_VOICES; i++) ppos[i] = X.ch[i].pos;
@@ -1947,6 +1955,9 @@ static void xm_hw_tick(void)
   xm_hw_tick_open = 1;
 
   xm_hw_commit();
+  if (xm_hw_batch && X.active) {
+    MIX_BATCH = (uint32_t)(frames & 0xFFFF);
+  }
 
   xm_hw_frac_us += (uint64_t)frames * 1000000u;
   xm_hw_next_us += (uint32_t)(xm_hw_frac_us / 48000u);
@@ -1957,9 +1968,17 @@ static uint32_t xm_hw_late_us;          /* the worst lateness of a tick, us */
 
 static void xm_hw_service(void)
 {
+  if (xm_hw_batch) {
+    int guard = 0;
+    while (!(MIX_BATCH & 0x1FFFFu) && audio_free() >= 4096 && guard++ < 4) {
+      xm_hw_tick();
+      if (!X.active) break;
+    }
+    if (!X.active) xm_hw_stop();
+    return;
+  }
   uint32_t now = R_US;
   int guard = 0;
-
 
   /* how much the sequencer was behind its own schedule when it ran */
   {
@@ -1967,9 +1986,6 @@ static void xm_hw_service(void)
     if (d > 0 && (uint32_t) d > xm_hw_late_us) xm_hw_late_us = (uint32_t) d;
   }
 
-  /* At most two sequencer ticks per service call: after a UI stall do not run
-     a burst that would apply many ticks' effects at one instant. The main
-     loop calls this often (the 0xB4 hint only reduces the latency). */
   while ((int32_t)(now - xm_hw_next_us) >= 0 && guard++ < 2) {
     xm_hw_tick();
     if (!X.active) break;
@@ -1982,6 +1998,7 @@ static void xm_hw_service(void)
 static int xm_hw_probe(void)
 {
   int ok;
+  if (!audio_hw_mixer_enabled()) return 0;
   xm_hw_wait_clear();
   MIX_CTRL = 1;
   ok = (MIX_CTRL & 1u) != 0;
@@ -2021,7 +2038,9 @@ static void xm_hw_setup(void)
     for (int k = 0; k < 8; k++) xm_hw_shadow[v][k] = 0;
   }
   xm_hw_ready = 1;
+  xm_hw_batch = (MIX_BATCH & 0x80000000u) != 0;
   MIX_CTRL = 1;
+  if (xm_hw_batch) MIX_BATCH = 0;
 }
 
 static void xm_hw_stop(void)
@@ -2030,6 +2049,10 @@ static void xm_hw_stop(void)
   xm_hw_ready = 0;
   xm_hw_paused = 0;
   xm_hw_frames_seen = 0;
+  if (xm_hw_batch) {
+    MIX_BATCH = 0;
+    xm_hw_wait_idle();
+  }
   MIX_CTRL = 0;
 }
 
@@ -2039,17 +2062,18 @@ static void xm_hw_pause(int on)
   if (on) {
     if (xm_hw_paused) return;
     xm_hw_paused = 1;
+    if (xm_hw_batch) MIX_BATCH = 0;
     MIX_CTRL = 1;
     xm_hw_wait_idle();
     MIX_CTRL = 0;
+    if (xm_hw_batch && xm_hw_tick_open) {
+      xm_hw_advance((int)(MIX_FRAMES - xm_hw_frames_seen));
+      xm_hw_tick_open = 0;
+    }
     xm_hw_frames_seen = MIX_FRAMES;
   } else {
-    /* fmt_pause(0) is also called right after start: only a real 1 -> 0
-       transition may reset the tick schedule, or the first tick is cut. */
     if (!xm_hw_paused) return;
     xm_hw_paused = 0;
-    /* soft reset before resume: guarantees the word-4 scan finished even if
-       the disable-time scan was still running */
     MIX_CTRL = 2;
     {
       uint32_t t0 = R_US;
@@ -2059,12 +2083,12 @@ static void xm_hw_pause(int on)
     xm_hw_wait_clear();
     {
       int cleared = !(MIX_STATUS & 0x80u);
-      xm_hw_frames_seen = 0;             /* the soft reset cleared frames */
+      xm_hw_frames_seen = 0;
       xm_hw_lost_done = 0;
       for (int v = 0; v < XM_HW_VOICES; v++) {
         xm_hw_have[v] = (uint8_t)(cleared ? (1u << 4) : 0u);
         xm_hw_act[v] = 0;
-        xm_hw_seek[v] = 1;               /* resume where the mixer stopped */
+        xm_hw_seek[v] = 1;
         xm_hw_gl[v] = xm_hw_gr[v] = 0;
         for (int k = 0; k < 8; k++) xm_hw_shadow[v][k] = 0;
       }
@@ -2075,8 +2099,9 @@ static void xm_hw_pause(int on)
     xm_hw_late = 0;
     xm_hw_next_us = R_US;
     MIX_CTRL = 1;
+    if (xm_hw_batch) MIX_BATCH = 0;
     xm_hw_commit();
-    xm_hw_frames_seen = MIX_FRAMES;      /* discard pre-commit silence */
+    xm_hw_frames_seen = MIX_FRAMES;
   }
 }
 
@@ -2319,19 +2344,19 @@ static void mix_slow(xchan_t *ch, int n, int add) {
     }
     if (stop) break;
     if (X.interp && idx < ch->len) {
-      uint32_t fr = ((uint32_t) pos >> 8) & 0xFFu;
+      int32_t fr = (int32_t)(((uint32_t) pos >> 1) & 0x7FFFu);
       int a = smp_read(L, idx, is16);
       int b;
       if (idx + 1 < end) b = smp_read(L, idx + 1, is16);
       else if (!llen || ping) b = a;
       else b = smp_read(L, loop + (idx + 1 - end) % llen, is16);
-      sL = a + (((b - a) * (int32_t) fr) >> 8);
+      sL = a + (((b - a) * fr) >> 15);
       if (stereo) {
         a = smp_read(R, idx, is16);
         if (idx + 1 < end) b = smp_read(R, idx + 1, is16);
         else if (!llen || ping) b = a;
         else b = smp_read(R, loop + (idx + 1 - end) % llen, is16);
-        sR = a + (((b - a) * (int32_t) fr) >> 8);
+        sR = a + (((b - a) * fr) >> 15);
       } else sR = sL;
     } else {
       sL = smp_read(L, idx, is16);
@@ -2539,57 +2564,126 @@ static void mix(int n) {
     gl = ch->cgl; gr = ch->cgr; dl = ch->dgl; dr = ch->dgr; rl = ch->rleft;
     {
       int gll = gl >> 16, grr = gr >> 16;
-    {
       uint64_t pos = ch->pos;
       uint32_t step = ch->step, end = ch->end, loop = ch->loop, llen = ch->llen;
       const uint8_t *data = ch->data;
       int is16 = ch->is16;
       int shift = is16 ? 16 : 8;
-      for (int i = 0; i < n; i++) {
-        uint32_t idx;
-        int s;
-        if (rl) { gl += dl; gr += dr; rl--; gll = gl >> 16; grr = gr >> 16; }
-        idx = (uint32_t) (pos >> 16);
-        if (idx >= end) {
-          uint32_t over;
-          if (!llen) {
-            /* one-shot ends: decay the last value (D6) */
-            ch->active = 0;
-            ch->ofs_l = ch->last_l;
-            ch->ofs_r = ch->last_r;
-            for (; i < n; i++) {
-              ch->ofs_l = ofs_decay(ch->ofs_l);
-              ch->ofs_r = ofs_decay(ch->ofs_r);
-              if (add) {
-                mixbuf[2 * i] += ch->ofs_l;
-                mixbuf[2 * i + 1] += ch->ofs_r;
+      int32_t last_l = ch->last_l, last_r = ch->last_r;
+      int32_t *mp = mixbuf;
+      uint32_t prev_idx = 0xFFFFFFFFu;
+      int32_t sa = 0, sb = 0, sdiff = 0;
+
+      if (add && !rl && end <= 60000u && step < 0x10000000u && pos < ((uint64_t)end << 16)) {
+        /* Fast 32-bit inner path (no 64-bit math, cached SDRAM reads, 15-bit lerp) */
+        uint32_t pos32 = (uint32_t)pos;
+        uint32_t end32 = end << 16;
+        uint32_t loop32 = loop << 16;
+        uint32_t llen32 = llen << 16;
+        int interp = X.interp;
+        for (int i = 0; i < n; i++) {
+          if (pos32 >= end32) {
+            if (!llen) {
+              ch->active = 0;
+              ch->last_l = last_l; ch->last_r = last_r;
+              int32_t ol = last_l, or_ = last_r;
+              for (; i < n; i++) {
+                ol = ofs_decay(ol);
+                or_ = ofs_decay(or_);
+                mp[0] += ol; mp[1] += or_;
+                mp += 2;
               }
+              ch->ofs_l = ol; ch->ofs_r = or_;
+              pos = pos32;
+              goto ch_done;
             }
-            break;
+            pos32 -= end32;
+            if (pos32 >= llen32) pos32 %= llen32;
+            pos32 += loop32;
           }
-          over = idx - end;
-          if (over >= llen) over %= llen;
-          pos = ((uint64_t) (loop + over) << 16) | (pos & 0xFFFF);
-          idx = loop + over;
+          uint32_t idx = pos32 >> 16;
+          if (idx != prev_idx) {
+            if (interp) {
+              if (idx == prev_idx + 1u && idx + 1u < end) {
+                sa = sb;
+                sb = smp_read(data, idx + 1u, is16);
+              } else {
+                sa = smp_read(data, idx, is16);
+                sb = s_next(data, idx, end, loop, llen, sa, is16);
+              }
+              sdiff = sb - sa;
+            } else {
+              sa = smp_read(data, idx, is16);
+            }
+            prev_idx = idx;
+          }
+          int32_t s = interp ? (sa + ((sdiff * (int32_t)((pos32 >> 1) & 0x7FFFu)) >> 15)) : sa;
+          last_l = (s * gll) >> shift;
+          last_r = (s * grr) >> shift;
+          mp[0] += last_l;
+          mp[1] += last_r;
+          mp += 2;
+          pos32 += step;
         }
-        if (X.interp) {
-          int a = smp_read(data, idx, is16);
-          int b = s_next(data, idx, end, loop, llen, a, is16);
-          uint32_t fr = (uint32_t) (pos >> 8) & 0xFFu;
-          s = a + (((b - a) * (int32_t) fr) >> 8);
-        } else {
-          s = smp_read(data, idx, is16);
+        pos = pos32;
+      } else {
+        int interp = X.interp;
+        for (int i = 0; i < n; i++) {
+          uint32_t idx;
+          int32_t s;
+          if (rl) { gl += dl; gr += dr; rl--; gll = gl >> 16; grr = gr >> 16; }
+          idx = (uint32_t)(pos >> 16);
+          if (idx >= end) {
+            uint32_t over;
+            if (!llen) {
+              /* one-shot ends: decay the last value (D6) */
+              ch->active = 0;
+              ch->last_l = last_l; ch->last_r = last_r;
+              int32_t ol = last_l, or_ = last_r;
+              for (; i < n; i++) {
+                ol = ofs_decay(ol);
+                or_ = ofs_decay(or_);
+                if (add) { mp[0] += ol; mp[1] += or_; }
+                mp += 2;
+              }
+              ch->ofs_l = ol; ch->ofs_r = or_;
+              goto ch_done;
+            }
+            over = idx - end;
+            if (over >= llen) over %= llen;
+            pos = ((uint64_t)(loop + over) << 16) | (pos & 0xFFFFu);
+            idx = loop + over;
+          }
+          if (idx != prev_idx) {
+            if (interp) {
+              if (idx == prev_idx + 1u && idx + 1u < end) {
+                sa = sb;
+                sb = smp_read(data, idx + 1u, is16);
+              } else {
+                sa = smp_read(data, idx, is16);
+                sb = s_next(data, idx, end, loop, llen, sa, is16);
+              }
+              sdiff = sb - sa;
+            } else {
+              sa = smp_read(data, idx, is16);
+            }
+            prev_idx = idx;
+          }
+          s = interp ? (sa + ((sdiff * (int32_t)((pos >> 1) & 0x7FFFu)) >> 15)) : sa;
+          last_l = (s * gll) >> shift;
+          last_r = (s * grr) >> shift;
+          if (add) {
+            mp[0] += last_l;
+            mp[1] += last_r;
+          }
+          mp += 2;
+          pos += step;
         }
-        ch->last_l = (s * gll) >> shift;
-        ch->last_r = (s * grr) >> shift;
-        if (add) {
-          mixbuf[2 * i] += ch->last_l;
-          mixbuf[2 * i + 1] += ch->last_r;
-        }
-        pos += step;
       }
+      ch->last_l = last_l;
+      ch->last_r = last_r;
+    ch_done:
       ch->pos = pos;
-    }
     }
     ch->cgl = gl; ch->cgr = gr;
     ch->dgl = dl; ch->dgr = dr; ch->rleft = rl;
@@ -2806,9 +2900,7 @@ static int parse_xm(uint32_t size) {
   // stays off for very wide songs, where the nearest path is what keeps the
   // FIFO alive on the MCU.
   X.rate = 48000;
-  // Linear interpolation is a quality win, but a dense 32-channel XM needs the nearest-sample
-  // path to keep the 48 kHz FIFO alive. Keep interpolation for normal-width modules.
-  X.interp = X.chn <= 16;
+  X.interp = 1;
   if (X.npat > XM_PAT) X.npat = XM_PAT;
   if (X.nins > XM_INS) X.nins = XM_INS;
   if (80u + 256u > size) { set_error("XM: order table"); return -1; }
@@ -3040,14 +3132,14 @@ static int parse_xm(uint32_t size) {
   /* Decide before parse_row(): note_step() must use the 48 kHz rate when the
      FPGA mixes, so the first row already gets the right steps. */
   xm_hw = 0;
-  if (xm_hw_compat_expand()) {
-    if (xm_hw_probe()) {
+  if (xm_hw_probe()) {
+    if (xm_hw_compat_expand()) {
       X.rate = 48000;
       X.interp = 0;
       xm_hw = 1;
-    } else {
-      xm_hw_reason = 8;
     }
+  } else {
+    xm_hw_reason = audio_hw_mixer_enabled() ? 8 : 0;
   }
 #endif
   memset(X.ch, 0, sizeof(X.ch));
@@ -3191,6 +3283,7 @@ int fpga_xm_start(const play_src_t *src, uint32_t size, play_progress_t progress
     for (int i = 0; i < XM_HW_VOICES; i++) xm_hw_seek[i] = 1;
     xm_hw_commit();               /* row 0 state, all words */
     xm_hw_frames_seen = MIX_FRAMES;  /* frames before the commit were silence */
+    if (xm_hw_batch) MIX_BATCH = (uint32_t)(xm_hw_frames & 0xFFFFu);
     /* row 0 starts here: the first sequencer tick is one tick period away
        (calling xm_hw_tick now would run tick 1 immediately) */
     xm_hw_frac_us = (uint64_t)xm_hw_frames * 1000000u;
@@ -3212,6 +3305,13 @@ void fpga_xm_stop(void) {
   memset(&X.rs, 0, sizeof(X.rs));
 }
 int fpga_xm_active(void) { return X.active; }
+int fpga_xm_hw_active(void) {
+#if IT_HW_MIX
+  return X.active && xm_hw;
+#else
+  return 0;
+#endif
+}
 int fpga_xm_finished(void) { return X.ended; }
 /* The order list has been played once (the reference with repeat 0 stops here);
    the player uses it to go to the next file while the module may keep looping. */

@@ -84,18 +84,20 @@ int settings_save(const char *dir, const char *file, int volume) {
   return 0;
 }
 
-int settings_load_banks(char *sf2_path, int sf2_cap, char *rom_path, int rom_cap, int *midi_sf2) {
+int settings_load_banks(char *sf2_path, int sf2_cap, char *rom_path, int rom_cap, int *midi_sf2, int *hw_mixer) {
   if (sf2_path && sf2_cap > 0) sf2_path[0] = 0;
   if (rom_path && rom_cap > 0) rom_path[0] = 0;
   if (midi_sf2) *midi_sf2 = -1;
+  if (hw_mixer) *hw_mixer = -1;
   if (!rpc_enabled()) return -1;
 
-  char req[96], *p = req;
+  char req[128], *p = req;
   p = put(p, "1");
   p = put(p, SECT); p = put(p, "sf2");
   p = put(p, SECT); p = put(p, "opl4_rom");
   p = put(p, SECT); p = put(p, "midi_sf2");
-  uint8_t resp[448];
+  p = put(p, SECT); p = put(p, "hw_mixer");
+  uint8_t resp[464];
   uint16_t rn = 0;
   int rc = rpc_call(RPC_CFG, 0, req, (uint16_t)(p - req), resp, sizeof(resp), &rn, 1500);
   if (rc != RPC_OK) return rc;
@@ -108,16 +110,19 @@ int settings_load_banks(char *sf2_path, int sf2_cap, char *rom_path, int rom_cap
   if (get_value(&q, end, v, sizeof(v)) && v[0] == '/' && rom_path) copy(rom_path, rom_cap, v);
   v[0] = 0;
   if (get_value(&q, end, v, sizeof(v)) && v[0] && midi_sf2) *midi_sf2 = (v[0] == '1') ? 1 : 0;
+  v[0] = 0;
+  if (get_value(&q, end, v, sizeof(v)) && v[0] && hw_mixer) *hw_mixer = (v[0] == '0') ? 0 : 1;
   return 0;
 }
 
-int settings_save_banks(const char *sf2_path, const char *rom_path, int midi_sf2) {
+int settings_save_banks(const char *sf2_path, const char *rom_path, int midi_sf2, int hw_mixer) {
   if (!rpc_enabled()) return -1;
-  char req[460], *p = req;
+  char req[480], *p = req;
   p = put(p, "1");
   p = put(p, SECT); p = put(p, "sf2");      p = put(p, sf2_path ? sf2_path : "");
   p = put(p, SECT); p = put(p, "opl4_rom"); p = put(p, rom_path ? rom_path : "");
   p = put(p, SECT); p = put(p, "midi_sf2"); p = put(p, midi_sf2 ? "1" : "0");
+  p = put(p, SECT); p = put(p, "hw_mixer"); p = put(p, hw_mixer ? "1" : "0");
   uint8_t resp[16];
   uint16_t rn = 0;
   int rc = rpc_call(RPC_CFG, 1, req, (uint16_t)(p - req), resp, sizeof(resp), &rn, 1500);

@@ -294,6 +294,11 @@ static void hw_sync_all(int ramp_frames) {
   if (ramp_frames < 1) ramp_frames = 1;
   if (ramp_frames > 63) ramp_frames = 63;
 
+  /* Freeze engine during multi-voice chord updates so all 32 SF2 voices
+     commit atomically without mid-frame tearing or commit_lost. */
+  MIX_CTRL = 5;
+  for (int w = 0; w < 200000; w++) if (!(MIX_STATUS & 1u)) break;
+
   for (int i = 0; i < SF2_VOICES; i++) {
     sf2_voice_t *v = &V[i];
     uint32_t w[8];
@@ -363,6 +368,7 @@ static void hw_sync_all(int ramp_frames) {
     H_gl[i] = (uint16_t)tl8;
     H_gr[i] = (uint16_t)tr8;
   }
+  MIX_CTRL = 1;
 }
 
 // ---- SF2 RIFF Parser ----

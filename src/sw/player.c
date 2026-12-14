@@ -55,6 +55,7 @@ static int spectrum_on = 1;
 static int volume_setting = 64;
 static int osd_raw = -1;
 static int osd_midi_raw = -1;
+static int osd_mixer_raw = -1;
 static int help_open = 0;
 static int setup_open = 0;
 static int setup_sel = 0;
@@ -177,9 +178,11 @@ static void view_fill(int audio) {
   V.setup_sel = setup_sel;
   V.setup_nsf2 = setup_nsf2;
   V.setup_nrom = setup_nrom;
-  V.setup_nslots = 1 + setup_nsf2 + setup_nrom;
+  V.setup_nslots = 2 + setup_nsf2 + setup_nrom;
   V.setup_sf2_list = setup_sf2_list;
   V.setup_rom_list = setup_rom_list;
+  V.hw_mixer_mode = audio_hw_mixer_enabled();
+  V.hw_mixer_kind = playing ? fpga_tracker_mixer_kind() : 0;
   V.midi_sf2_mode = midi_fpga_get_synth_mode();
   V.midi_using_sf2 = midi_fpga_using_sf2();
   V.sf2_path = sf2_bank_path();
@@ -271,12 +274,13 @@ static void setup_scan_banks(void) {
   for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
     setup_scan_dir(dirs[i]);
   }
-  int total = 1 + setup_nsf2 + setup_nrom;
+  int total = 2 + setup_nsf2 + setup_nrom;
   if (setup_sel >= total) setup_sel = 0;
 }
 
 static void save_banks_cfg(void) {
-  settings_save_banks(sf2_bank_path(), vgm_fpga_opl4_rom_path(), midi_fpga_get_synth_mode());
+  settings_save_banks(sf2_bank_path(), vgm_fpga_opl4_rom_path(),
+                      midi_fpga_get_synth_mode(), audio_hw_mixer_enabled());
 }
 
 static void load_sf2_bank_ui(const char *full) {
@@ -442,6 +446,43 @@ static int play_selected(void) {
   return rc == 0;
 }
 
+static void reload_current_track(void) {
+  if (!playing || !cur_path[0]) return;
+  const char *name = cur_path;
+  for (const char *p = cur_path; *p; p++) if (*p == '/') name = p + 1;
+  const fmt_module_t *m = fmt_by_ext(name);
+  if (!m) return;
+  FIL f;
+  if (fs_open(cur_path, &f) != 0) return;
+  uint32_t file_size = (uint32_t)f_size(&f);
+  fmt_stop();
+  playing = 0;
+  play_src_t src = { &f, NULL };
+  int rc = m->play(&src, file_size, progress);
+  f_close(&f);
+  if (rc == 0) {
+    playing = 1;
+    fmt_pause(0);
+    fmt_set_volume(volume_setting);
+    for (int p = 0; p < 16 && audio_free() >= 1800; p++) fmt_service();
+    audio_reset_stats();
+    mix_t0 = R_US; mix_w0 = audio_written(); mix_msg[0] = 0;
+    np_set(m, name);
+  } else {
+    np_on = 0;
+    status(m->error ? m->error() : fmt_error());
+  }
+}
+
+static void set_hw_mixer_ui(int new_hw) {
+  audio_set_hw_mixer(new_hw);
+  save_banks_cfg();
+  int was_tracker = playing && (fpga_tracker_mixer_kind() != 0);
+  if (was_tracker) reload_current_track();
+  status(new_hw ? "Mixer: HW FPGA (32-ch TDM)" : "Mixer: SW CPU (Optimized)");
+  draw_view();
+}
+
 // A short press must not be missed while the skip loop is busy starting engines.
 static int esc_down(void) {
   uint32_t k0 = R_KBD0, k1 = R_KBD1;
@@ -534,7 +575,7 @@ static void key(key_ev_t *e) {
     return;
   }
   if (setup_open) {
-    int total = 1 + setup_nsf2 + setup_nrom;
+    int total = 2 + setup_nsf2 + setup_nrom;
     if (e->key == K_ESC) {
       setup_open = 0;
       draw_view();
@@ -559,8 +600,11 @@ static void key(key_ev_t *e) {
         status(nm ? (sf2_has_path() ? "MIDI: SF2 Bank (HW Mixer)" : "MIDI: SF2 (pick .sf2 below)") : "MIDI: SAM2695 Hardware");
         draw_view();
         return;
+      } else if (setup_sel == 1) {
+        set_hw_mixer_ui(!audio_hw_mixer_enabled());
+        return;
       } else if (e->key == K_ENTER || e->key == K_KPENTER) {
-        int idx = setup_sel - 1;
+        int idx = setup_sel - 2;
         if (idx < setup_nsf2) {
           load_sf2_bank_ui(setup_sf2_list[idx]);
           return;
@@ -611,6 +655,9 @@ static void key(key_ev_t *e) {
       update_view();
       return;
     }
+    case K_M:
+      set_hw_mixer_ui(!audio_hw_mixer_enabled());
+      return;
     case K_F12: core_reset();
     case K_ENTER: case K_KPENTER:
       /* There is no dedicated "next track" key: pressing Enter again on the
@@ -693,11 +740,12 @@ void player_run(void) {
   fmt_init();
   {
     char saved_sf2[192], saved_rom[192];
-    int saved_msf2 = -1;
-    if (settings_load_banks(saved_sf2, sizeof(saved_sf2), saved_rom, sizeof(saved_rom), &saved_msf2) == 0) {
+    int saved_msf2 = -1, saved_hwmix = -1;
+    if (settings_load_banks(saved_sf2, sizeof(saved_sf2), saved_rom, sizeof(saved_rom), &saved_msf2, &saved_hwmix) == 0) {
       if (saved_sf2[0]) sf2_set_saved_path(saved_sf2);
       if (saved_rom[0]) vgm_fpga_set_opl4_rom_path(saved_rom);
       if (saved_msf2 >= 0) midi_fpga_set_synth_mode(saved_msf2);
+      if (saved_hwmix >= 0) audio_set_hw_mixer(saved_hwmix);
     }
   }
   uint32_t sw_all = R_SW;
@@ -705,6 +753,8 @@ void player_run(void) {
   if (raw < 16) { osd_raw = raw; volume_setting = osd_vol[raw]; }
   int raw_m = (int) ((sw_all >> 8) & 0xFF);
   if (raw_m <= 1) { osd_midi_raw = raw_m; if (raw_m == 1) midi_fpga_set_synth_mode(1); }
+  int raw_x = (int) ((sw_all >> 16) & 0xFF);
+  if (raw_x <= 1) { osd_mixer_raw = raw_x; if (raw_x == 1) audio_set_hw_mixer(0); }
   const char *ver = fmt_engine_version();
   if (!sd2_err) {
     if (ver && ver[0] && strcmp(ver, "0.0.0")) {
@@ -759,6 +809,11 @@ void player_run(void) {
       save_banks_cfg();
       status(raw_m_now ? (sf2_has_path() ? "MIDI: SF2 Bank (HW Mixer)" : "MIDI: SF2 (select .sf2 via F2)") : "MIDI: SAM2695");
       draw_view();
+    }
+    int raw_x_now = (int) ((sw_now >> 16) & 0xFF);
+    if (raw_x_now != osd_mixer_raw && raw_x_now <= 1) {
+      osd_mixer_raw = raw_x_now;
+      set_hw_mixer_ui(raw_x_now == 0);
     }
     if ((uint32_t) (R_US - mix_t0) >= 1000000u) {
       uint32_t dt = (uint32_t) (R_US - mix_t0);

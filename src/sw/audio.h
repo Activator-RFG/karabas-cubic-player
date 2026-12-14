@@ -19,3 +19,5 @@ void     audio_tap_drain(void);   // push the waiting frames into the analyzer  
 uint16_t audio_under(void);               // audio ticks with an empty FIFO
 void audio_reset_stats(void);
 void audio_hw_mixer_reset(void);          // soft-reset the TDM mixer (0xF0 bit 1)
+int  audio_hw_mixer_enabled(void);        // 1=HW FPGA tracker mixer (default), 0=SW CPU mixer
+void audio_set_hw_mixer(int on);

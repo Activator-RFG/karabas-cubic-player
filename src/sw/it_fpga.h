@@ -6,6 +6,7 @@
 int it_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progress);
 void it_fpga_service(void);
 int it_fpga_active(void);
+int it_fpga_hw_active(void);
 int it_fpga_finished(void);
 void it_fpga_stop(void);
 const char *it_fpga_error(void);

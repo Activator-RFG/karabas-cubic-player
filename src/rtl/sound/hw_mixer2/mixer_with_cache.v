@@ -75,6 +75,7 @@ module mixer_with_cache #(
 	output wire cpu_timeout,           // sticky: a CPU transaction was aborted
 	output wire cpu_timeout_pulse,     // the raw abort pulse (the SoC acks the CPU with it)
 	output wire enabled,               // ctrl_en, 0 after reset
+	output wire freeze,                // ctrl_freeze (MIX_CTRL bit 2): hold engine idle for atomic commits
 
 	/* CPU master of the arbiter */
 	input  wire cpu_req,
@@ -118,8 +119,8 @@ module mixer_with_cache #(
 	endgenerate
 
 	/* core <-> cache */
-	wire c_req, c_bwd, c_valid;
-	wire [VOICE_AW-1:0] c_voice;
+	wire c_req, c_bwd, c_valid, c_hold_clr;
+	wire [VOICE_AW-1:0] c_voice, c_hold_v;
 	wire [AW-1:0] c_addr, c_len, c_loop_s, c_loop_e;
 	wire [15:0] c_data;
 
@@ -150,10 +151,11 @@ module mixer_with_cache #(
 		.sel(sel), .we(we), .addr(addr), .wdat(wdat), .rdat(rdat),
 		.smp_we(1'b0), .smp_addr(10'd0), .smp_data(16'd0),
 		.fill_timeout(fill_timeout), .aud_timeout(aud_timeout),
-		.cpu_timeout(cpu_timeout), .enabled(enabled), .clr_stats(mmio_clr),
+		.cpu_timeout(cpu_timeout), .enabled(enabled), .freeze(freeze), .clr_stats(mmio_clr),
 		.cs_req(c_req), .cs_voice(c_voice), .cs_addr(c_addr),
 		.cs_bwd(c_bwd), .cs_len(c_len), .cs_loop_s(c_loop_s),
 		.cs_loop_e(c_loop_e), .cs_data(c_data), .cs_valid(c_valid),
+		.hold_clr_we(c_hold_clr), .hold_clr_voice(c_hold_v),
 		.out_l(out_l), .out_r(out_r), .out_valid(out_valid),
 		.out_ready(out_ready), .busy(busy), .frames(frames),
 		.dropped(dropped)
@@ -167,6 +169,7 @@ module mixer_with_cache #(
 		.req(c_req), .voice(c_voice), .addr(c_addr), .bwd(c_bwd),
 		.smp_len(c_len), .loop_s(c_loop_s), .loop_e(c_loop_e),
 		.data(c_data), .valid(c_valid),
+		.hold_clr_we(c_hold_clr), .hold_clr_voice(c_hold_v),
 		.mem_req(a_req), .mem_addr(a_addr), .mem_grant(a_grant),
 		.mem_valid(a_rvalid), .mem_data(a_rdata),
 		.fill_timeout(ft_pulse),

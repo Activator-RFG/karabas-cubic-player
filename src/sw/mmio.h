@@ -31,14 +31,15 @@ extern uint8_t host_fb[2][0x80000];
 #define MIX_STATUS MMIO(0xe8) // R bit 0 busy, 1 pending, 2 done, 3 commit_lost, 4 fill timeout,
                               //   5 audio timeout, 6 cpu timeout (4..6 sticky), 23..8 dropped
 #define MIX_COMMIT MMIO(0xec) // W 1: commit the shadow on the idle engine; R bit 0 pending
-#define MIX_CTRL   MMIO(0xf0) // W bit 0 enable (0 after reset mutes the mixer)
+#define MIX_CTRL   MMIO(0xf0) // W bit 0 enable, bit 1 soft reset, bit 2 freeze (atomic commit)
 #define MIX_ENGINE MMIO(0xf4) // W bit 0: clear frames/dropped/commit_lost/timeouts
 #define MIX_POS    MMIO(0xf8) // R live pos of the selected voice
 #define MIX_FRAMES MMIO(0xfc)
-#define MIX_LEVEL  MMIO(0x110) // R { peak_r[15:0], peak_l[15:0] } of the mixer output (HW tap, ~85 ms decay) // R frames accepted
+#define MIX_LEVEL  MMIO(0x110) // R { peak_r[15:0], peak_l[15:0] } of the mixer output (HW tap, ~85 ms decay)
 #define MIX_LD_DATA MMIO(0x100) // W a 32-bit word of a cache line
 #define MIX_LD_ADDR MMIO(0x104) // W { go 31, tag 30..12, valid 10, tag_we 9, word 8..6, slot 5, voice 4..0 }
 #define MIX_LD_STAT MMIO(0x108) // R bit 0 ready, bit 1 a load is in flight
+#define MIX_BATCH   MMIO(0x10c) // W { exit_batch(16), frames[15:0] }; R { cap(31), mode(17), busy(16), rem[15:0] }
 #define R_IRQ_CTRL MMIO(0xb4) // W/R bit 0 enable, bit 1 source (0: 48 kHz tick / bits 23..8,
                               //   1: FIFO free under 1024)
 #define R_IRQ_STAT MMIO(0xb8) // R bit 0 pending (the CPU's external interrupt); W 1 clears

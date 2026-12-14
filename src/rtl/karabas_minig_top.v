@@ -487,7 +487,7 @@ wire [23:0] bg_rgb;
 wire bg_hs, bg_vs, bg_de;
 menu_compose compose(
     .clk(clk_sys), .rgba_i(fb_rgba), .show_i(fb_on), .hs_i(vga_hs), .vs_i(vga_vs), .de_i(vga_de),
-    .glow_i(24'd0), .grad_top(grad_top), .grad_bot(grad_bot),
+    .glow_i(24'd0), .grad_top(24'd0), .grad_bot(24'd0),
     .rgb_o(bg_rgb), .hs_o(bg_hs), .vs_o(bg_vs), .de_o(bg_de)
 );
 

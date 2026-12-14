@@ -96,6 +96,7 @@ static int it_dbg_voices, it_dbg_alloc;
 static int      it_hw;                      /* this song runs on the mixer     */
 static uint8_t  it_hw_reason;               /* why use_hw is 0 (diagnostics)   */
 static int      it_hw_ready;                /* mixer programmed and enabled    */
+static int      it_hw_batch;                /* 1 = HW MIX_BATCH (0x10C) mode   */
 static uint32_t it_hw_shadow[IT_HW_VOICES][8];
 static uint8_t  it_hw_have[IT_HW_VOICES];   /* bit k: word k is really there   */
 static uint8_t  it_hw_act[IT_HW_VOICES];    /* last committed active bit       */
@@ -192,10 +193,9 @@ static void it_hw_build(int i, uint32_t *w)
   tl8 = (uint32_t)(tl >> 1);
   tr8 = (uint32_t)(tr >> 1);
 
-  /* the current gain is the previous target: a 63-frame ramp always completes
-     inside a tick, so the mixer has already snapped to word 6 */
-  cur_l = it_hw_act[i] ? (int32_t)it_hw_gl[i] : 0;
-  cur_r = it_hw_act[i] ? (int32_t)it_hw_gr[i] : 0;
+  /* the current gain is the previous target unless this is a new note/seek */
+  cur_l = (it_hw_act[i] && !it_hw_seek[i]) ? (int32_t)it_hw_gl[i] : 0;
+  cur_r = (it_hw_act[i] && !it_hw_seek[i]) ? (int32_t)it_hw_gr[i] : 0;
 
   ramp = f->ramp;
   if (ramp > IT_HW_RAMP) ramp = IT_HW_RAMP;
@@ -204,6 +204,8 @@ static void it_hw_build(int i, uint32_t *w)
   if (tl8 != (uint32_t)cur_l || tr8 != (uint32_t)cur_r) {
     dl = ((int32_t)tl8 - cur_l) / ramp;
     dr = ((int32_t)tr8 - cur_r) / ramp;
+    if (dl > 4095) dl = 4095; else if (dl < -4096) dl = -4096;
+    if (dr > 4095) dr = 4095; else if (dr < -4096) dr = -4096;
     rl = ramp;
   }
   it_hw_gl[i] = (uint16_t)tl8;
@@ -243,6 +245,10 @@ static void it_hw_commit_voice(int i, const uint32_t *w)
     if (need4) it_hw_commit_word(i, 4, w[4]);
     return;
   }
+  if (it_hw_seek[i] && it_hw_act[i]) {
+    it_hw_commit_word(i, 4, 0);
+    need4 = 1;
+  }
   for (k = 0; k < 8; k++) {
     if (k == 4) continue;
     if (!(it_hw_have[i] & (1u << k)) || it_hw_shadow[i][k] != w[k])
@@ -255,6 +261,10 @@ static void it_hw_commit(void)
 {
   uint32_t w[8];
   int total = 0, pass;
+  if (!it_hw_batch) {
+    MIX_CTRL = 5;
+    it_hw_wait_idle();
+  }
   for (pass = 0; pass < 2; pass++) {
     it_hw_commits = 0;
     for (int i = 0; i < IT_HW_VOICES; i++) {
@@ -263,14 +273,11 @@ static void it_hw_commit(void)
       it_hw_act[i] = (uint8_t)(w[4] & 1u);
     }
     total += it_hw_commits;
-    /* the mixer's commit slot can lose a word when a new commit arrives while
-       the previous one is pending. A lost word leaves a voice half-programmed
-       (silent), and its shadow says it is there, so it is never resent. Clear
-       the sticky bit and re-commit every word once. */
     if (!(MIX_STATUS & 8u)) break;
     MIX_ENGINE = 1;
     for (int i = 0; i < IT_HW_VOICES; i++) it_hw_have[i] = 0;
   }
+  if (!it_hw_batch) MIX_CTRL = 1;
   it_hw_commits = (uint16_t)(total > 0xFFFF ? 0xFFFF : total);
 }
 
@@ -327,6 +334,9 @@ static void it_hw_tick(void)
   it_hw_tick_open = 1;
 
   it_hw_commit();
+  if (it_hw_batch && !it_pl.finished) {
+    MIX_BATCH = (uint32_t)(frames & 0xFFFF);
+  }
 
   /* the FPGA consumed the ramp inside this tick (63 frames << 960): the
      replayer must see "ramp done", or a DYING voice would never be freed;
@@ -346,6 +356,7 @@ static void it_hw_tick(void)
 static int it_hw_probe(void)
 {
   int ok;
+  if (!audio_hw_mixer_enabled()) return 0;
   it_hw_wait_clear();
   MIX_CTRL = 1;
   ok = (MIX_CTRL & 1u) != 0;
@@ -381,7 +392,9 @@ static void it_hw_setup(void)
        wipes every active bit; 32 extra commits only made the slot collide */
   }
   it_hw_ready = 1;
+  it_hw_batch = (MIX_BATCH & 0x80000000u) != 0;
   MIX_CTRL = 1;
+  if (it_hw_batch) MIX_BATCH = 0;
   R_IRQ_STAT = 1;                        /* drop a stale pending flag          */
   R_IRQ_CTRL = (960u << 8) | 1u;         /* 48 kHz / 960 = the 50 Hz hint      */
 }
@@ -390,6 +403,10 @@ static void it_hw_stop(void)
 {
   if (!it_hw_ready) return;
   it_hw_ready = 0;
+  if (it_hw_batch) {
+    MIX_BATCH = 0;
+    it_hw_wait_idle();
+  }
   MIX_CTRL = 0;                          /* mute; the next setup resets the core */
   R_IRQ_CTRL = 0;
   R_IRQ_STAT = 1;
@@ -496,12 +513,22 @@ static void it_hw_service(void)
   uint32_t now = R_US;
   int guard = 0;
 
-  if (R_IRQ_STAT & 1u) R_IRQ_STAT = 1;   /* the 0xB4 tick hint, polled       */
-  it_hw_elapsed_us += now - it_hw_last_us;
-  it_hw_last_us = now;
-  while ((int32_t)(now - it_hw_next_us) >= 0 && guard++ < 8) {
-    it_hw_tick();
-    if (it_pl.finished) break;
+  if (it_hw_batch) {
+    int guard = 0;
+    while (!(MIX_BATCH & 0x1FFFFu) && audio_free() >= 4096 && guard++ < 4) {
+      it_hw_tick();
+      if (it_pl.finished) break;
+    }
+    it_hw_elapsed_us += now - it_hw_last_us;
+    it_hw_last_us = now;
+  } else {
+    if (R_IRQ_STAT & 1u) R_IRQ_STAT = 1;   /* the 0xB4 tick hint, polled       */
+    it_hw_elapsed_us += now - it_hw_last_us;
+    it_hw_last_us = now;
+    while ((int32_t)(now - it_hw_next_us) >= 0 && guard++ < 8) {
+      it_hw_tick();
+      if (it_pl.finished) break;
+    }
   }
 
   /* Feed hardware DAC output peak meter (MIX_LEVEL, ~85 ms decay) for master VU. */
@@ -517,6 +544,7 @@ static void it_hw_pause(int on)
 {
   if (!it_hw || !it_hw_ready) return;
   if (on) {
+    if (it_hw_batch) MIX_BATCH = 0;
     MIX_CTRL = 1;
     it_hw_wait_idle();
     MIX_CTRL = 0;
@@ -538,6 +566,7 @@ static void it_hw_pause(int on)
     it_hw_next_us = R_US;
     it_hw_last_us = R_US;
     MIX_CTRL = 1;
+    if (it_hw_batch) MIX_BATCH = 0;
     it_hw_commit();                     /* full state again (have[] is 0)    */
   }
 }
@@ -647,9 +676,13 @@ int it_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progress
   it_player_cfg_t cfg;
   it_player_cfg_default(&cfg);
 #if IT_HW_MIX
-  it_hw_expand8(&it_mod, &pcm);         /* no-op unless an 8-bit sample exists */
-  int use_hw = it_hw_compatible(&it_mod);
-  if (use_hw && !it_hw_probe()) { it_hw_reason = 6; use_hw = 0; }
+  int use_hw = 0;
+  if (it_hw_probe()) {
+    it_hw_expand8(&it_mod, &pcm);         /* no-op unless an 8-bit sample exists */
+    use_hw = it_hw_compatible(&it_mod);
+  } else if (audio_hw_mixer_enabled()) {
+    it_hw_reason = 6;
+  }
 #else
   int use_hw = 0;
 #endif
@@ -660,11 +693,11 @@ int it_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progress
 #ifdef HOST
   uint32_t rate = 48000;
 #else
-  uint32_t rate = (use_hw || it_mod.used_channels <= 16) ? 48000 : 24000;
+  uint32_t rate = (use_hw || it_mod.used_channels <= 24) ? 48000 : 32000;
 #endif
   it_mixrate = rate;
   cfg.mixrate = rate;
-  cfg.flags = (rate < 48000) ? IT_CFG_NEAREST : 0;
+  cfg.flags = 0;
   /* The reference pre-amps by min(mv, 128) (Load_it.cpp:545: m_nSamplePreAmp),
      and our Q8 trim is linear in it: out_gain = 2 * mv, 256 = 1.0 at mv = 128.
      Measured on the harness: the level matches the reference within 0.3 % for
@@ -768,6 +801,7 @@ int it_fpga_seek(int32_t delta_s) {
     it_hw_tick_open = 1;
     for (int i = 0; i < IT_HW_VOICES; i++) it_hw_seek[i] = 1;
     it_hw_commit();
+    if (it_hw_batch && frames > 0) MIX_BATCH = (uint32_t)(frames & 0xFFFF);
     it_hw_elapsed_us = elapsed * 1000u;
     it_hw_last_us = R_US;
     it_hw_next_us = R_US;
@@ -959,6 +993,13 @@ void it_fpga_service(void) {
 }
 
 int it_fpga_active(void) { return it_active; }
+int it_fpga_hw_active(void) {
+#if IT_HW_MIX
+  return it_active && it_hw;
+#else
+  return 0;
+#endif
+}
 int it_fpga_finished(void) { return it_ended; }
 void it_fpga_stop(void) { it_release(); }
 const char *it_fpga_error(void) { return it_err; }

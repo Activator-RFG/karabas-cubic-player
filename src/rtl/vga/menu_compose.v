@@ -48,6 +48,7 @@ end
 
 // ---------------- the gradient: a colour per line, worked out in the blanking ----------------
 // t = y * 256 / V_GRAD (0..255); c = top + (bot - top) * t / 256 in 8.4 fixed point
+reg [23:0] grad_top_s = 24'd0, grad_bot_s = 24'd0;
 reg [8:0] t = 9'd0;
 reg [2:0] step = 3'd0;
 reg signed [17:0] dr = 18'sd0, dg = 18'sd0, db = 18'sd0;
@@ -64,20 +65,22 @@ function [11:0] lerp(input [7:0] a, input signed [17:0] d);
 	end
 endfunction
 always @(posedge clk) begin
+	grad_top_s <= grad_top;
+	grad_bot_s <= grad_bot;
 	if (line_end || frame_start) step <= 3'd1;
 	else if (step != 3'd0) step <= step + 3'd1;
 	case (step)
 		// (the product reaches 256 on the last lines of the gradient: 9 bits, at most 256)
 		3'd1: t <= (y >= V_GRAD || t_prod[16]) ? 9'd256 : { 1'b0, t_prod[15:8] };
 		3'd2: begin
-			dr <= dmul(grad_top[23:16], grad_bot[23:16], t);
-			dg <= dmul(grad_top[15:8], grad_bot[15:8], t);
-			db <= dmul(grad_top[7:0], grad_bot[7:0], t);
+			dr <= dmul(grad_top_s[23:16], grad_bot_s[23:16], t);
+			dg <= dmul(grad_top_s[15:8], grad_bot_s[15:8], t);
+			db <= dmul(grad_top_s[7:0], grad_bot_s[7:0], t);
 		end
 		3'd3: begin
-			line_r <= lerp(grad_top[23:16], dr);
-			line_g <= lerp(grad_top[15:8], dg);
-			line_b <= lerp(grad_top[7:0], db);
+			line_r <= lerp(grad_top_s[23:16], dr);
+			line_g <= lerp(grad_top_s[15:8], dg);
+			line_b <= lerp(grad_top_s[7:0], db);
 		end
 		default: ;
 	endcase

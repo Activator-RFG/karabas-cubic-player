@@ -1411,6 +1411,7 @@ static uint32_t s3m_hw_frames_seen; /* MIX_FRAMES value already applied to pos *
 static uint64_t s3m_hw_frac_us;
 static int      s3m_hw_tick_open;
 static int      s3m_hw_paused;      /* s3m_hw_pause() really muted the mixer */
+static int      s3m_hw_batch;       /* 1 = HW MIX_BATCH (0x10C) jitter-free FIFO burst mode */
 static int      s3m_hw_lost_done;   /* commit_lost already retried (sticky bit) */
 static uint16_t s3m_hw_commits;
 
@@ -1553,6 +1554,10 @@ static void s3m_hw_commit_voice(int i, const uint32_t *w)
     if (need4) s3m_hw_commit_word(i, 4, w[4]);
     return;
   }
+  if (s3m_hw_seek[i] && s3m_hw_act[i]) {
+    s3m_hw_commit_word(i, 4, 0);
+    need4 = 1;
+  }
   for (k = 0; k < 8; k++) {
     if (k == 4) continue;
     if (!(s3m_hw_have[i] & (1u << k)) || s3m_hw_shadow[i][k] != w[k])
@@ -1565,6 +1570,10 @@ static void s3m_hw_commit(void)
 {
   uint32_t w[8];
   int total = 0, retry = 0, pass;
+  if (!s3m_hw_batch) {
+    MIX_CTRL = 5;
+    s3m_hw_wait_idle();
+  }
   for (pass = 0; pass < 2; pass++) {
     s3m_hw_commits = 0;
     for (int i = 0; i < S3M_HW_VOICES; i++) {
@@ -1573,15 +1582,13 @@ static void s3m_hw_commit(void)
       s3m_hw_act[i] = (uint8_t)(w[4] & 1u);
     }
     total += s3m_hw_commits;
-    /* A commit word can be lost while the previous one is pending. Retry once
-       with an empty shadow. Do NOT write MIX_ENGINE=1 here: it also clears
-       frames/dropped/timeouts, which the position sync needs. */
     if (!(MIX_STATUS & 8u)) break;
     if (retry || s3m_hw_lost_done) break;
     retry = 1;
     s3m_hw_lost_done = 1;
     for (int i = 0; i < S3M_HW_VOICES; i++) { s3m_hw_have[i] = 0; s3m_hw_seek[i] = 1; }
   }
+  if (!s3m_hw_batch) MIX_CTRL = 1;
   s3m_hw_commits = (uint16_t)(total > 0xFFFF ? 0xFFFF : total);
 }
 
@@ -1656,10 +1663,12 @@ static void s3m_hw_tick(void)
   int i, frames;
 
   if (s3m_hw_tick_open) {
-    /* Advance by the frames the engine really accepted (0xFC), not by wall
-       clock: a FIFO stall, a disabled mixer or a held frame then keeps the
-       software positions in step with the FPGA ones. */
-    s3m_hw_advance((int) s3m_hw_played());
+    if (s3m_hw_batch) {
+      s3m_hw_advance((int)s3m_hw_frames);
+      s3m_hw_frames_seen = MIX_FRAMES;
+    } else {
+      s3m_hw_advance((int) s3m_hw_played());
+    }
   }
 
   for (i = 0; i < S3M_HW_VOICES; i++) ppos[i] = m->vox[i].pos;
@@ -1680,7 +1689,10 @@ static void s3m_hw_tick(void)
   s3m_hw_frames = (uint32_t)frames;
   s3m_hw_tick_open = 1;
 
-  if (s3m_active) s3m_hw_commit();
+  if (s3m_active) {
+    s3m_hw_commit();
+    if (s3m_hw_batch) MIX_BATCH = (uint32_t)(frames & 0xFFFF);
+  }
 
   s3m_hw_frac_us += (uint64_t)frames * 1000000u;
   s3m_hw_next_us += (uint32_t)(s3m_hw_frac_us / 48000u);
@@ -1689,12 +1701,18 @@ static void s3m_hw_tick(void)
 
 static void s3m_hw_service(void)
 {
+  if (s3m_hw_batch) {
+    int guard = 0;
+    while (!(MIX_BATCH & 0x1FFFFu) && audio_free() >= 4096 && guard++ < 4) {
+      s3m_hw_tick();
+      if (!s3m_active) break;
+    }
+    return;
+  }
   uint32_t now = R_US;
   int guard = 0;
 
   if (R_IRQ_STAT & 1u) R_IRQ_STAT = 1;   /* the 0xB4 tick hint, polled */
-  /* At most two sequencer ticks per service call: after a UI stall do not run
-     a burst that would apply many ticks' effects at one instant. */
   while ((int32_t)(now - s3m_hw_next_us) >= 0 && guard++ < 2) {
     s3m_hw_tick();
     if (!s3m_active) break;
@@ -1705,6 +1723,7 @@ static void s3m_hw_service(void)
 static int s3m_hw_probe(void)
 {
   int ok;
+  if (!audio_hw_mixer_enabled()) return 0;
   s3m_hw_wait_clear();
   MIX_CTRL = 1;
   ok = (MIX_CTRL & 1u) != 0;
@@ -1743,7 +1762,9 @@ static void s3m_hw_setup(void)
     for (int k = 0; k < 8; k++) s3m_hw_shadow[v][k] = 0;
   }
   s3m_hw_ready = 1;
+  s3m_hw_batch = (MIX_BATCH & 0x80000000u) != 0;
   MIX_CTRL = 1;
+  if (s3m_hw_batch) MIX_BATCH = 0;
   R_IRQ_STAT = 1;
   R_IRQ_CTRL = (960u << 8) | 1u;         /* 48 kHz / 960 = the 50 Hz hint */
 }
@@ -1754,6 +1775,10 @@ static void s3m_hw_stop(void)
   s3m_hw_ready = 0;
   s3m_hw_paused = 0;
   s3m_hw_frames_seen = 0;
+  if (s3m_hw_batch) {
+    MIX_BATCH = 0;
+    s3m_hw_wait_idle();
+  }
   MIX_CTRL = 0;
   R_IRQ_CTRL = 0;
   R_IRQ_STAT = 1;
@@ -1765,16 +1790,16 @@ static void s3m_hw_pause(int on)
   if (on) {
     if (s3m_hw_paused) return;
     s3m_hw_paused = 1;
+    if (s3m_hw_batch) MIX_BATCH = 0;
     MIX_CTRL = 1;
     s3m_hw_wait_idle();
     MIX_CTRL = 0;
     s3m_hw_advance((int) (MIX_FRAMES - s3m_hw_frames_seen));
     s3m_hw_frames_seen = MIX_FRAMES;
+    s3m_hw_tick_open = 0;
   } else {
     if (!s3m_hw_paused) return;
     s3m_hw_paused = 0;
-    /* soft reset before resume: guarantees the word-4 scan finished even if
-       the disable-time scan was still running */
     MIX_CTRL = 2;
     {
       uint32_t t0 = R_US;
@@ -1784,12 +1809,12 @@ static void s3m_hw_pause(int on)
     s3m_hw_wait_clear();
     {
       int cleared = !(MIX_STATUS & 0x80u);
-      s3m_hw_frames_seen = 0;             /* the soft reset cleared frames */
+      s3m_hw_frames_seen = 0;
       s3m_hw_lost_done = 0;
       for (int v = 0; v < S3M_HW_VOICES; v++) {
         s3m_hw_have[v] = (uint8_t)(cleared ? (1u << 4) : 0u);
         s3m_hw_act[v] = 0;
-        s3m_hw_seek[v] = 1;               /* resume where the mixer stopped */
+        s3m_hw_seek[v] = 1;
         s3m_hw_gl[v] = s3m_hw_gr[v] = 0;
         for (int k = 0; k < 8; k++) s3m_hw_shadow[v][k] = 0;
       }
@@ -1799,8 +1824,9 @@ static void s3m_hw_pause(int on)
     s3m_hw_frac_us = 0;
     s3m_hw_next_us = R_US;
     MIX_CTRL = 1;
+    if (s3m_hw_batch) MIX_BATCH = 0;
     s3m_hw_commit();
-    s3m_hw_frames_seen = MIX_FRAMES;      /* discard pre-commit silence */
+    s3m_hw_frames_seen = MIX_FRAMES;
   }
 }
 
@@ -2061,9 +2087,10 @@ int s3m_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progres
   /* Decide before the first tick: expanded sample copies must exist before
      any voice state word is built. */
   s3m_hw = 0;
-  if (s3m_hw_compat_expand()) {
-    if (s3m_hw_probe()) s3m_hw = 1;
-    else s3m_hw_reason = 8;
+  if (s3m_hw_probe()) {
+    if (s3m_hw_compat_expand()) s3m_hw = 1;
+  } else {
+    s3m_hw_reason = audio_hw_mixer_enabled() ? 8 : 0;
   }
 #endif
   
@@ -2109,6 +2136,7 @@ int s3m_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progres
     for (int i = 0; i < S3M_HW_VOICES; i++) s3m_hw_seek[i] = 1;
     s3m_hw_commit();               /* the initial (silent) voice state */
     s3m_hw_frames_seen = MIX_FRAMES;  /* frames before the commit were silence */
+    if (s3m_hw_batch) MIX_BATCH = (uint32_t)(s3m_hw_frames & 0xFFFFu);
     /* row 0 is decoded by the first sequencer tick, one tick period away,
        exactly as in the software path (which starts with tick = speed - 1) */
     s3m_hw_frac_us = (uint64_t)s3m_hw_frames * 1000000u;
@@ -2183,6 +2211,13 @@ void s3m_fpga_service(void) {
 }
 
 int s3m_fpga_active(void) { return s3m_active; }
+int s3m_fpga_hw_active(void) {
+#if IT_HW_MIX
+  return s3m_active && s3m_hw;
+#else
+  return 0;
+#endif
+}
 int s3m_fpga_finished(void) { return s3m_ended; }
 
 void s3m_fpga_stop(void) {

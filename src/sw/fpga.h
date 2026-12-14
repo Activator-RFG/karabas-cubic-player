@@ -29,6 +29,7 @@ int fpga_mod_chan_scope(int ch, int16_t *dst, int n);
 int fpga_xm_start(const play_src_t *src, uint32_t size, play_progress_t progress);
 void fpga_xm_service(void);
 int fpga_xm_active(void);
+int fpga_xm_hw_active(void);
 int fpga_xm_finished(void);
 int fpga_xm_completed(void);
 void fpga_xm_stop(void);
@@ -89,5 +90,6 @@ int fpga_pattern_dump(fmt_pat_cell_t *dst, int max_rows, int ch_off, int max_ch)
 int fpga_inst_name(int idx1, char *dst, int cap);
 int fpga_chan_state(fmt_chan_state_t *out, int max_ch);
 int fpga_chan_scope(int ch, int16_t *dst, int n);
+int fpga_tracker_mixer_kind(void); // 0=N/A, 1=SW CPU, 2=HW FPGA
 
 extern const play_engine_t fpga_engine;

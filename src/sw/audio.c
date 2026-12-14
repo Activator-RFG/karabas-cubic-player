@@ -38,6 +38,10 @@ void audio_reset_stats(void) { MMIO(0x78) = 1; }
 /* Reset the hardware voice mixer before any format starts: a mute alone can
    leave its FSM in S_OUT, and the next song then cannot commit state. The
    write is ignored when the bitstream has HW_MIXER=0. */
+static int hw_mixer_en = 1;
+int  audio_hw_mixer_enabled(void) { return hw_mixer_en; }
+void audio_set_hw_mixer(int on)   { hw_mixer_en = on ? 1 : 0; }
+
 void audio_hw_mixer_reset(void) {
   MIX_CTRL = 2;                          /* bit 1: core + cache + arbiter */
   { uint32_t t0 = R_US; while ((uint32_t) (R_US - t0) < 1000u) { } }

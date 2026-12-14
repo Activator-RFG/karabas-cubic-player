@@ -6,6 +6,7 @@
 int xmp_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progress);
 void xmp_fpga_service(void);
 int xmp_fpga_active(void);
+int xmp_fpga_hw_active(void);
 int xmp_fpga_finished(void);
 void xmp_fpga_stop(void);
 const char *xmp_fpga_error(void);

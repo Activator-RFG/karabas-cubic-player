@@ -363,8 +363,8 @@ menu_midi_mux midi_mux (
 
 kg_mcu2 #(
     .CAPS(16'h0210), .SW_N(3), .SW_INIT(24'h00000F), .CS_FILTER(3), // CAPS bit 9 MIDI IN, bit 4 the core drives LD_READY (the menu program is loaded into the SRAM)
-    .ENABLE_OSD(1), .ENABLE_PORTS(4'b0110), .PORT_IN_AW(6),
-    .ENABLE_FT(1), .ENABLE_SD2(1),
+    .ENABLE_OSD(1), .ENABLE_PORTS(4'b0000), .PORT_IN_AW(6),
+    .ENABLE_FT(1), .ENABLE_SD2(0),
     .ENABLE_RPC(1), .RPC_SERVICES(16'h000F)    // SYS, CFG, CORES, HID (karabas-go-firmware docs/link_v2.md 5.9)
 ) mcu(
     .CLK(clk_cpu), .N_RESET(~reset_cpu),
@@ -404,21 +404,12 @@ kg_midi_tx #(.CLK_HZ(75000000)) midi_thru(
 	.clk(clk_cpu), .data(midi_data), .wr(midi_wr), .overflow(), .tx(MIDI_TX)
 );
 
-//--------- ESP8266 UART -------
-esp8266 #(.CLKS_PER_BIT(651)) esp8266(    // 75 MHz / 115200
-    .CLK                (clk_cpu),
-    .RESET              (reset_cpu),
-
-    .ESP_UART_RX_DATA   (esp_uart_rx_data),
-    .ESP_UART_RX_WR     (esp_uart_rx_wr),
-    .ESP_UART_RX_ACK    (esp_uart_rx_ack),
-    .ESP_UART_TX_DATA   (esp_uart_tx_data),
-    .ESP_UART_TX_WR     (esp_uart_tx_wr),
-
-    .UART_RX            (UART_RX),
-    .UART_TX            (UART_TX),
-    .UART_CTS           (UART_CTS)
-);
+//--------- ESP8266 UART (unused in Cubic Player; ENABLE_PORTS=0) -------
+assign esp_uart_rx_data = 8'd0;
+assign esp_uart_rx_wr   = 1'b0;
+assign UART_RX          = 1'bz;
+assign UART_TX          = 1'bz;
+assign UART_CTS         = 1'bz;
 
 //--------- the menu computer ---------
 // menu_soc (docs/PLAN.md): VexRiscv, its program loaded from the ROMs of boot.kg into the SRAM, the frame buffers
@@ -482,7 +473,7 @@ wire [23:0] bg_rgb;
 wire bg_hs, bg_vs, bg_de;
 menu_compose compose(
     .clk(clk_sys), .rgba_i(fb_rgba), .show_i(fb_on), .hs_i(vga_hs), .vs_i(vga_vs), .de_i(vga_de),
-    .glow_i(24'd0), .grad_top(grad_top), .grad_bot(grad_bot),
+    .glow_i(24'd0), .grad_top(24'd0), .grad_bot(24'd0),
     .rgb_o(bg_rgb), .hs_o(bg_hs), .vs_o(bg_vs), .de_o(bg_de)
 );
 

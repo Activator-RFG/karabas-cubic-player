@@ -269,11 +269,14 @@ reg io_ack = 1'b0;                           // the MMIO answer (declared early:
 // Even then the mixer is MUTED after reset (ctrl_en = 0): the voice state is in BRAM, which the
 // reset does not clear, so the CPU must commit the state and write 0xF0 bit 0 before a sound is
 // made, and until then the mixer takes no ticks and writes nothing to the shared FIFO.
-wire        mix_en;                          // ctrl_en: 0 = muted, no ticks, no FIFO writes
+wire        mix_en, mix_freeze, mix_busy_w;  // ctrl_en, ctrl_freeze, core busy
 wire        mix_out_valid, mix_out_ready;
 wire signed [15:0] mix_l, mix_r;
 wire        mix_cpu_to_now;                  // the arbiter aborted a CPU transaction
 wire [31:0] mix_rdat;
+reg         mix_batch_wr = 1'b0;
+reg  [16:0] mix_batch_cmd = 17'd0;
+wire [17:0] mix_batch_stat;
 /* the mixer's own diagnostics (miss_count, sticky timeouts, frames) are read through its
    window 0xE8/0xFC, so the SoC does not need them */
 wire        mix_ld_ready_w;                  // ld_ready of the cache (0 with HW_MIXER=0)
@@ -832,6 +835,9 @@ assign aud_t = aud_t_r;
 generate
 if (HW_MIXER == 0) begin : g_no_mixer
 	assign mix_en = 1'b0;
+	assign mix_freeze = 1'b0;
+	assign mix_busy_w = 1'b0;
+	assign mix_batch_stat = 18'd0;
 	assign mix_out_valid = 1'b0;
 	assign mix_l = 16'sd0;
 	assign mix_r = 16'sd0;
@@ -909,6 +915,46 @@ end else begin : g_mixer
 	assign sd_cti  = mix_mem_cti;
 	assign sd_wdat = mix_mem_wdata;
 
+	/* ---- hardware batch-to-FIFO engine (MIX_BATCH 0x10C): renders exactly N
+	   frames per tracker tick into the 8192-sample DAC FIFO at max FPGA speed
+	   (stalling automatically when aud_full), eliminating UI-induced rhythm jitter.
+	   When mix_batch_mode == 0, legacy 48 kHz real-time mode stays active. ---- */
+	reg        mix_batch_mode = 1'b0;
+	reg [15:0] mix_batch_rem  = 16'd0;
+	reg        mix_batch_tick = 1'b0;
+	reg        mix_batch_arm  = 1'b0;
+	assign mix_batch_stat = { mix_batch_mode, mix_busy_w, mix_batch_rem };
+
+	always @(posedge clk) begin
+		mix_batch_tick <= 1'b0;
+		if (cpu_reset || halted || mix_soft_reset || !mix_en) begin
+			mix_batch_mode <= 1'b0;
+			mix_batch_rem  <= 16'd0;
+			mix_batch_arm  <= 1'b0;
+		end else begin
+			if (aud_mix_we) begin
+				mix_batch_arm <= 1'b0;
+				if (mix_batch_mode && mix_batch_rem != 16'd0)
+					mix_batch_rem <= mix_batch_rem - 16'd1;
+			end
+			if (mix_batch_wr) begin
+				if (mix_batch_cmd[16]) begin
+					mix_batch_mode <= 1'b0;
+					mix_batch_rem  <= 16'd0;
+				end else begin
+					mix_batch_mode <= 1'b1;
+					mix_batch_rem  <= mix_batch_cmd[15:0];
+				end
+			end else if (mix_batch_mode && !mix_freeze && mix_batch_rem != 16'd0 &&
+			             !mix_busy_w && !mix_batch_tick && !mix_batch_arm &&
+			             mix_out_ready) begin
+				mix_batch_tick <= 1'b1;
+				mix_batch_arm  <= 1'b1;
+			end
+		end
+	end
+	wire mix_tick_in = mix_batch_mode ? mix_batch_tick : (aud_tick & mix_en & ~mix_freeze);
+
 	/* ---- the mixer ---- */
 	mixer_with_cache #(
 		.VOICES(MIXER_VOICES), .STATE_AW(9), .AW(24), .CACHE_LAT(2),
@@ -916,7 +962,7 @@ end else begin : g_mixer
 		.BURST(MIX_BURST), .BURST_CLOCKS(28), .CPU_MAX_STALL(256),
 		.WATCHDOG_CLOCKS(2048)
 	) mixer (
-		.clk(clk), .reset(cpu_reset | halted | mix_soft_reset), .tick(aud_tick & mix_en),
+		.clk(clk), .reset(cpu_reset | halted | mix_soft_reset), .tick(mix_tick_in),
 		.sel(mix_cs),
 		.we(d_we), .addr(io_off[4:2]), .wdat(d_dat_o), .rdat(mix_rdat),
 		.ld_we(mix_ld_we), .ld_voice(ld_v), .ld_slot(ld_sl),
@@ -925,7 +971,7 @@ end else begin : g_mixer
 		.clr_stats(aud_stats_clr), .miss_count(),
 		.fill_timeout(), .aud_timeout(), .cpu_timeout(),
 		.cpu_timeout_pulse(mix_cpu_to_now),
-		.enabled(mix_en),
+		.enabled(mix_en), .freeze(mix_freeze),
 		.cpu_req(cpu_req), .cpu_we(d_we), .cpu_burst(cpu_burst),
 		.cpu_addr(d_adr[22:0]), .cpu_wdata(d_dat_o), .cpu_sel(d_sel),
 		.cpu_grant(cpu_grant), .cpu_rdata(cpu_rdata), .cpu_rvalid(cpu_rvalid),
@@ -935,7 +981,7 @@ end else begin : g_mixer
 		.mem_burst(mix_mem_burst), .mem_cti(mix_mem_cti),
 		.mem_grant(sd_accept), .mem_valid(sd_wb_ack), .mem_rdata(sd_wb_dat),
 		.out_l(mix_l), .out_r(mix_r), .out_valid(mix_out_valid),
-		.out_ready(mix_out_ready), .busy(), .frames(), .dropped()
+		.out_ready(mix_out_ready), .busy(mix_busy_w), .frames(), .dropped()
 	);
 
 	/* One frame per 48 kHz tick, into the shared FIFO, one writer at a time:
@@ -1025,6 +1071,7 @@ always @(posedge clk) begin
 	aud_we <= 1'b0;
 	aud_stats_clr <= 1'b0;
 	ld_cmd_wr <= 1'b0;
+	mix_batch_wr <= 1'b0;
 	irq_clr <= 1'b0;
 	ay_cmd <= 1'b0;
 	ay_rst_req <= 1'b0;
@@ -1103,6 +1150,7 @@ always @(posedge clk) begin
 				case (io_off[5:2])
 					4'h0: if (HW_MIXER != 0) ld_data_sh <= d_dat_o;
 					4'h1: if (HW_MIXER != 0) begin ld_addr_sh <= d_dat_o; ld_cmd_wr <= 1'b1; end
+					4'h3: if (HW_MIXER != 0) begin mix_batch_cmd <= d_dat_o[16:0]; mix_batch_wr <= 1'b1; end
 					4'h8: begin
 						if (d_dat_o[31]) opl_reg_rst <= 1'b1;
 						else begin opl_reg_word <= d_dat_o[16:0]; opl_reg_wr <= 1'b1; end
@@ -1160,6 +1208,7 @@ always @(posedge clk) begin
 				4'h0: io_dat <= (HW_MIXER != 0) ? ld_data_sh : 32'd0;
 				4'h1: io_dat <= (HW_MIXER != 0) ? ld_addr_sh : 32'd0;
 				4'h2: io_dat <= (HW_MIXER != 0) ? { 30'd0, ld_go, mix_ld_rdy } : 32'd0;
+				4'h3: io_dat <= (HW_MIXER != 0) ? { 1'b1, 13'd0, mix_batch_stat } : 32'd0;
 				4'h4: io_dat <= { mix_avg_r, mix_avg_l };
 				4'h5: begin io_dat <= out_tap_q; out_tap_rd <= out_tap_rd + 8'd1; end
 				4'h6: io_dat <= { 24'd0, (out_tap_wr - out_tap_rd) };
