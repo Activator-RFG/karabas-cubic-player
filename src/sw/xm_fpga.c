@@ -1365,8 +1365,10 @@ static void chan_update_vol(xchan_t *ch) {
             ch->dgl = ch->dgr = 0;
             ch->rleft = 0;
           } else {
-            rlen = ch->fast_ramp ? XM_RAMP : X.spt;
-            if (rlen < XM_RAMP) rlen = XM_RAMP;
+            int base_ramp = (int)(X.rate ? (X.rate / 200u) : XM_RAMP);
+            if (base_ramp < 32) base_ramp = 32;
+            rlen = ch->fast_ramp ? base_ramp : X.spt;
+            if (rlen < base_ramp) rlen = base_ramp;
             if (rlen > (1 << 19)) rlen = 1 << 19;
             ch->dgl = (int) (((int64_t) tl - ch->cgl) / rlen);
             ch->dgr = (int) (((int64_t) tr - ch->cgr) / rlen);
@@ -2268,18 +2270,52 @@ static uint8_t xm_gap_phase;
 static int16_t fmout_resampled[512 * 2];
 static fm_voice_t fv[XM_CH];
 
-/* Gain + clamp + FIFO write for one output frame. Kept out of the sample loops as an
- * inline function so the 48 kHz path has no per-sample branches. */
-static inline void emit_sample(int32_t l32, int32_t r32, int32_t og) {
-  int32_t l = (l32 * og) >> 6;
-  int32_t r = (r32 * og) >> 6;
-  if (l > 32767) l = 32767; else if (l < -32768) l = -32768;
-  if (r > 32767) r = 32767; else if (r < -32768) r = -32768;
-  int32_t al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
-  if (al > X.peak_l) X.peak_l = al;
-  if (ar > X.peak_r) X.peak_r = ar;
-  X.last_l = l; X.last_r = r;
-  mixer_write((int16_t) l, (int16_t) r);
+static void emit_chunk_48k(const int32_t *buf, int n, int32_t og) {
+  int32_t pkl = X.peak_l, pkr = X.peak_r;
+  int32_t ll = X.last_l, lr = X.last_r;
+  for (int i = 0; i < n; i++) {
+    int32_t l = (buf[2 * i] * og) >> 6;
+    int32_t r = (buf[2 * i + 1] * og) >> 6;
+    if (l > 32767) l = 32767; else if (l < -32768) l = -32768;
+    if (r > 32767) r = 32767; else if (r < -32768) r = -32768;
+    int32_t al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
+    if (al > pkl) pkl = al;
+    if (ar > pkr) pkr = ar;
+    ll = l; lr = r;
+#ifdef HOST
+    mixer_write((int16_t)l, (int16_t)r);
+#else
+    MMIO(0x70) = ((uint32_t)(uint16_t)(int16_t)l << 16) | (uint32_t)(uint16_t)(int16_t)r;
+#endif
+  }
+  X.peak_l = pkl; X.peak_r = pkr;
+  X.last_l = ll;  X.last_r = lr;
+#ifndef HOST
+  audio_note_written(n);
+#endif
+}
+
+static void emit_chunk_16(const int16_t *buf, int n) {
+  int32_t pkl = X.peak_l, pkr = X.peak_r;
+  int32_t ll = X.last_l, lr = X.last_r;
+  for (int i = 0; i < n; i++) {
+    int32_t l = buf[2 * i];
+    int32_t r = buf[2 * i + 1];
+    int32_t al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
+    if (al > pkl) pkl = al;
+    if (ar > pkr) pkr = ar;
+    ll = l; lr = r;
+#ifdef HOST
+    mixer_write((int16_t)l, (int16_t)r);
+#else
+    MMIO(0x70) = ((uint32_t)(uint16_t)(int16_t)l << 16) | (uint32_t)(uint16_t)(int16_t)r;
+#endif
+  }
+  X.peak_l = pkl; X.peak_r = pkr;
+  X.last_l = ll;  X.last_r = lr;
+#ifndef HOST
+  audio_note_written(n);
+#endif
 }
 
 /* One step of the end-of-sample offset decay.  Mirrors EndChannelOfs
@@ -2305,6 +2341,11 @@ static void mix_slow(xchan_t *ch, int n, int add) {
   int dir = ch->dir ? -1 : 1;
   int ping = (ch->ltype == 2);
   int lg = ch->lgain, rg = ch->rgain;
+  int32_t last_l = ch->last_l, last_r = ch->last_r;
+  int32_t *mp = mixbuf;
+  uint32_t prev_idx = 0xFFFFFFFFu;
+  int32_t ca = 0, cb = 0, cdiff = 0;
+  int interp = X.interp;
   int i, stop = 0;
 
 
@@ -2343,49 +2384,81 @@ static void mix_slow(xchan_t *ch, int n, int add) {
       break;
     }
     if (stop) break;
-    if (X.interp && idx < ch->len) {
-      int32_t fr = (int32_t)(((uint32_t) pos >> 1) & 0x7FFFu);
-      int a = smp_read(L, idx, is16);
-      int b;
-      if (idx + 1 < end) b = smp_read(L, idx + 1, is16);
-      else if (!llen || ping) b = a;
-      else b = smp_read(L, loop + (idx + 1 - end) % llen, is16);
-      sL = a + (((b - a) * fr) >> 15);
-      if (stereo) {
-        a = smp_read(R, idx, is16);
-        if (idx + 1 < end) b = smp_read(R, idx + 1, is16);
-        else if (!llen || ping) b = a;
-        else b = smp_read(R, loop + (idx + 1 - end) % llen, is16);
-        sR = a + (((b - a) * fr) >> 15);
-      } else sR = sL;
+    if (!stereo && interp && idx < ch->len) {
+      if (idx != prev_idx) {
+        if (prev_idx != 0xFFFFFFFFu && idx == prev_idx + 1u && idx + 1u < end) {
+          ca = cb;
+          cb = smp_read(L, idx + 1u, is16);
+        } else if (prev_idx != 0xFFFFFFFFu && idx + 1u == prev_idx) {
+          cb = ca;
+          ca = smp_read(L, idx, is16);
+        } else {
+          ca = smp_read(L, idx, is16);
+          if (idx + 1u < end) cb = smp_read(L, idx + 1u, is16);
+          else if (!llen || ping) cb = ca;
+          else cb = smp_read(L, loop + (idx + 1u - end) % llen, is16);
+        }
+        cdiff = cb - ca;
+        prev_idx = idx;
+      }
+      if (is16) {
+        sL = ca + ((cdiff * (int32_t)(((uint32_t)pos >> 1) & 0x7FFFu)) >> 15);
+      } else {
+        sL = (ca << 8) + ((cdiff * (int32_t)((uint32_t)pos & 0xFFFFu)) >> 8);
+      }
+      sR = sL;
+      last_l = (sL * lg) >> 16;
+      last_r = (sR * rg) >> 16;
     } else {
-      sL = smp_read(L, idx, is16);
-      sR = stereo ? smp_read(R, idx, is16) : sL;
+      if (interp && idx < ch->len) {
+        int32_t fr = (int32_t)(((uint32_t) pos >> 1) & 0x7FFFu);
+        int a = smp_read(L, idx, is16);
+        int b;
+        if (idx + 1 < end) b = smp_read(L, idx + 1, is16);
+        else if (!llen || ping) b = a;
+        else b = smp_read(L, loop + (idx + 1 - end) % llen, is16);
+        sL = a + (((b - a) * fr) >> 15);
+        if (stereo) {
+          a = smp_read(R, idx, is16);
+          if (idx + 1 < end) b = smp_read(R, idx + 1, is16);
+          else if (!llen || ping) b = a;
+          else b = smp_read(R, loop + (idx + 1 - end) % llen, is16);
+          sR = a + (((b - a) * fr) >> 15);
+        } else sR = sL;
+      } else {
+        sL = smp_read(L, idx, is16);
+        sR = stereo ? smp_read(R, idx, is16) : sL;
+      }
+      last_l = (sL * lg) >> shift;
+      last_r = (sR * rg) >> shift;
     }
 
-    ch->last_l = (sL * lg) >> shift;
-    ch->last_r = (sR * rg) >> shift;
     if (add) {
-      mixbuf[2 * i] += ch->last_l;
-      mixbuf[2 * i + 1] += ch->last_r;
+      mp[0] += last_l;
+      mp[1] += last_r;
     }
+    mp += 2;
     if (dir > 0) pos += ch->step;
     else pos -= ch->step;
   }
+  ch->last_l = last_l;
+  ch->last_r = last_r;
   if (stop) {
     /* the sample ran out: keep decaying its last value for the rest of the
        block instead of cutting the waveform (D6) */
     ch->active = 0; ch->pos = 0; ch->dir = 0;
-    ch->ofs_l = ch->last_l;
-    ch->ofs_r = ch->last_r;
+    int32_t ol = last_l, or_ = last_r;
     for (; i < n; i++) {
-      ch->ofs_l = ofs_decay(ch->ofs_l);
-      ch->ofs_r = ofs_decay(ch->ofs_r);
+      ol = ofs_decay(ol);
+      or_ = ofs_decay(or_);
       if (add) {
-        mixbuf[2 * i] += ch->ofs_l;
-        mixbuf[2 * i + 1] += ch->ofs_r;
+        mp[0] += ol;
+        mp[1] += or_;
       }
+      mp += 2;
     }
+    ch->ofs_l = ol;
+    ch->ofs_r = or_;
     return;
   }
   if (llen) {
@@ -2471,6 +2544,84 @@ static void mix_advance(xchan_t *ch, int n)
   ch->dir = (dir < 0);
 }
 
+static inline __attribute__((always_inline)) void xm_mix_seg(
+    int32_t *mp, const void *data, int is16, int ramping, int interp,
+    uint32_t *pidx, uint32_t *pfrac, uint32_t si, uint32_t sf,
+    int seg, int32_t *pgl, int32_t *pgr, int32_t dl, int32_t dr,
+    int32_t *plast_l, int32_t *plast_r)
+{
+  const int8_t * const p8 = (const int8_t *)data;
+  const int16_t * const p16 = (const int16_t *)data;
+  uint32_t idx = *pidx;
+  uint32_t frac = *pfrac;
+  int32_t gl = *pgl, gr = *pgr;
+  int32_t gll = gl >> 16, grr = gr >> 16;
+  int32_t last_l = *plast_l, last_r = *plast_r;
+
+  if (!interp) {
+    uint32_t prev_idx = idx;
+    int32_t s = is16 ? (int32_t)p16[idx] : ((int32_t)p8[idx] << 8);
+    for (int i = 0; i < seg; i++) {
+      if (idx != prev_idx) {
+        s = is16 ? (int32_t)p16[idx] : ((int32_t)p8[idx] << 8);
+        prev_idx = idx;
+      }
+      if (ramping) {
+        gl += dl; gr += dr;
+        gll = gl >> 16; grr = gr >> 16;
+      }
+      last_l = (s * gll) >> 16;
+      last_r = (s * grr) >> 16;
+      mp[0] += last_l;
+      mp[1] += last_r;
+      mp += 2;
+      uint32_t t = frac + sf;
+      frac = t & 0xFFFFu;
+      idx += si + (t >> 16);
+    }
+  } else {
+    uint32_t prev_idx = idx;
+    int32_t sa = is16 ? (int32_t)p16[idx] : (int32_t)p8[idx];
+    int32_t sb = is16 ? (int32_t)p16[idx + 1u] : (int32_t)p8[idx + 1u];
+    int32_t sdiff = sb - sa;
+
+    for (int i = 0; i < seg; i++) {
+      if (idx != prev_idx) {
+        if (idx == prev_idx + 1u) {
+          sa = sb;
+          sb = is16 ? (int32_t)p16[idx + 1u] : (int32_t)p8[idx + 1u];
+        } else {
+          sa = is16 ? (int32_t)p16[idx] : (int32_t)p8[idx];
+          sb = is16 ? (int32_t)p16[idx + 1u] : (int32_t)p8[idx + 1u];
+        }
+        sdiff = sb - sa;
+        prev_idx = idx;
+      }
+      int32_t s = is16 ? (sa + ((sdiff * (int32_t)(frac >> 1)) >> 15))
+                       : ((sa << 8) + ((sdiff * (int32_t)frac) >> 8));
+      if (ramping) {
+        gl += dl; gr += dr;
+        gll = gl >> 16; grr = gr >> 16;
+      }
+      last_l = (s * gll) >> 16;
+      last_r = (s * grr) >> 16;
+      mp[0] += last_l;
+      mp[1] += last_r;
+      mp += 2;
+      uint32_t t = frac + sf;
+      frac = t & 0xFFFFu;
+      idx += si + (t >> 16);
+    }
+  }
+
+  *pidx = idx;
+  *pfrac = frac;
+  *pgl = gl;
+  *pgr = gr;
+  *plast_l = last_l;
+  *plast_r = last_r;
+}
+
 static void mix(int n) {
   // Channel-major.  Gains ramp towards the tick's target (FT2 volume ramping,
   // 5 ms in CompatibleFT2 mode, ProcessRamping in Sndmix.cpp); without it every
@@ -2479,19 +2630,24 @@ static void mix(int n) {
   for (int i = 0; i < n; i++) { mixbuf[2 * i] = 0; mixbuf[2 * i + 1] = 0; }
 
   for (int c = 0; c < XM_CH; c++) mix_skip[c] = 0;
-  if (X.chn > 28) {
+#ifdef HOST
+  const int max_sw_voices = 28;
+#else
+  const int max_sw_voices = 16;
+#endif
+  if (X.chn > max_sw_voices) {
     int order[XM_CH], cnt = 0;
     for (int c = 0; c < X.chn; c++) {
       xchan_t *p = &X.ch[c];
       if (p->active && (p->lgain | p->rgain)) order[cnt++] = c;
     }
-    if (cnt > 28) {
+    if (cnt > max_sw_voices) {
       for (int i = 1; i < cnt; i++) {
         int v = order[i], g = X.ch[v].mix_vol, j = i - 1;
         while (j >= 0 && X.ch[order[j]].mix_vol < g) { order[j + 1] = order[j]; j--; }
         order[j + 1] = v;
       }
-      for (int i = 28; i < cnt; i++) mix_skip[order[i]] = 1;
+      for (int i = max_sw_voices; i < cnt; i++) mix_skip[order[i]] = 1;
     }
   }
 #ifdef XM_PROFILE
@@ -2514,7 +2670,8 @@ static void mix(int n) {
 
   for (int c = 0; c < X.chn; c++) {
     xchan_t *ch = &X.ch[c];
-    int gl, gr, dl, dr, rl;
+    int32_t gl, gr, dl, dr;
+    int rl;
     int add = 1;
     if (!ch->active && (ch->ofs_l | ch->ofs_r)) {
       /* a stopped sample still owes the mixer its decaying DC offset (D6) */
@@ -2563,127 +2720,104 @@ static void mix(int n) {
     }
     gl = ch->cgl; gr = ch->cgr; dl = ch->dgl; dr = ch->dgr; rl = ch->rleft;
     {
-      int gll = gl >> 16, grr = gr >> 16;
-      uint64_t pos = ch->pos;
+      uint32_t idx = (uint32_t)(ch->pos >> 16);
+      uint32_t frac = (uint32_t)(ch->pos & 0xFFFFu);
       uint32_t step = ch->step, end = ch->end, loop = ch->loop, llen = ch->llen;
+      uint32_t si = step >> 16, sf = step & 0xFFFFu;
       const uint8_t *data = ch->data;
       int is16 = ch->is16;
-      int shift = is16 ? 16 : 8;
       int32_t last_l = ch->last_l, last_r = ch->last_r;
       int32_t *mp = mixbuf;
-      uint32_t prev_idx = 0xFFFFFFFFu;
-      int32_t sa = 0, sb = 0, sdiff = 0;
+      int rem = n;
 
-      if (add && !rl && end <= 60000u && step < 0x10000000u && pos < ((uint64_t)end << 16)) {
-        /* Fast 32-bit inner path (no 64-bit math, cached SDRAM reads, 15-bit lerp) */
-        uint32_t pos32 = (uint32_t)pos;
-        uint32_t end32 = end << 16;
-        uint32_t loop32 = loop << 16;
-        uint32_t llen32 = llen << 16;
-        int interp = X.interp;
-        for (int i = 0; i < n; i++) {
-          if (pos32 >= end32) {
-            if (!llen) {
-              ch->active = 0;
-              ch->last_l = last_l; ch->last_r = last_r;
-              int32_t ol = last_l, or_ = last_r;
-              for (; i < n; i++) {
-                ol = ofs_decay(ol);
-                or_ = ofs_decay(or_);
-                mp[0] += ol; mp[1] += or_;
-                mp += 2;
-              }
-              ch->ofs_l = ol; ch->ofs_r = or_;
-              pos = pos32;
-              goto ch_done;
+      while (rem > 0) {
+        if (idx >= end) {
+          if (!llen) {
+            ch->active = 0;
+            int32_t ol = last_l, or_ = last_r;
+            for (int k = 0; k < rem; k++) {
+              ol = ofs_decay(ol);
+              or_ = ofs_decay(or_);
+              if (add) { mp[0] += ol; mp[1] += or_; }
+              mp += 2;
             }
-            pos32 -= end32;
-            if (pos32 >= llen32) pos32 %= llen32;
-            pos32 += loop32;
+            ch->ofs_l = ol; ch->ofs_r = or_;
+            break;
           }
-          uint32_t idx = pos32 >> 16;
-          if (idx != prev_idx) {
-            if (interp) {
-              if (idx == prev_idx + 1u && idx + 1u < end) {
-                sa = sb;
-                sb = smp_read(data, idx + 1u, is16);
-              } else {
-                sa = smp_read(data, idx, is16);
-                sb = s_next(data, idx, end, loop, llen, sa, is16);
-              }
-              sdiff = sb - sa;
-            } else {
-              sa = smp_read(data, idx, is16);
-            }
-            prev_idx = idx;
-          }
-          int32_t s = interp ? (sa + ((sdiff * (int32_t)((pos32 >> 1) & 0x7FFFu)) >> 15)) : sa;
-          last_l = (s * gll) >> shift;
-          last_r = (s * grr) >> shift;
-          mp[0] += last_l;
-          mp[1] += last_r;
-          mp += 2;
-          pos32 += step;
+          uint32_t over = idx - end;
+          if (over >= llen) over %= llen;
+          idx = loop + over;
         }
-        pos = pos32;
-      } else {
-        int interp = X.interp;
-        for (int i = 0; i < n; i++) {
-          uint32_t idx;
+
+        if (idx + 1u >= end || !add) {
+          /* Single edge / non-add frame */
+          if (rl) { gl += dl; gr += dr; rl--; }
           int32_t s;
-          if (rl) { gl += dl; gr += dr; rl--; gll = gl >> 16; grr = gr >> 16; }
-          idx = (uint32_t)(pos >> 16);
-          if (idx >= end) {
-            uint32_t over;
-            if (!llen) {
-              /* one-shot ends: decay the last value (D6) */
-              ch->active = 0;
-              ch->last_l = last_l; ch->last_r = last_r;
-              int32_t ol = last_l, or_ = last_r;
-              for (; i < n; i++) {
-                ol = ofs_decay(ol);
-                or_ = ofs_decay(or_);
-                if (add) { mp[0] += ol; mp[1] += or_; }
-                mp += 2;
-              }
-              ch->ofs_l = ol; ch->ofs_r = or_;
-              goto ch_done;
-            }
-            over = idx - end;
-            if (over >= llen) over %= llen;
-            pos = ((uint64_t)(loop + over) << 16) | (pos & 0xFFFFu);
-            idx = loop + over;
+          if (X.interp) {
+            int32_t a = smp_read(data, idx, is16);
+            int32_t b = s_next(data, idx, end, loop, llen, a, is16);
+            s = is16 ? (a + (((b - a) * (int32_t)(frac >> 1)) >> 15))
+                     : ((a << 8) + (((b - a) * (int32_t)frac) >> 8));
+          } else {
+            int32_t a = smp_read(data, idx, is16);
+            s = is16 ? a : (a << 8);
           }
-          if (idx != prev_idx) {
-            if (interp) {
-              if (idx == prev_idx + 1u && idx + 1u < end) {
-                sa = sb;
-                sb = smp_read(data, idx + 1u, is16);
-              } else {
-                sa = smp_read(data, idx, is16);
-                sb = s_next(data, idx, end, loop, llen, sa, is16);
-              }
-              sdiff = sb - sa;
-            } else {
-              sa = smp_read(data, idx, is16);
-            }
-            prev_idx = idx;
-          }
-          s = interp ? (sa + ((sdiff * (int32_t)((pos >> 1) & 0x7FFFu)) >> 15)) : sa;
-          last_l = (s * gll) >> shift;
-          last_r = (s * grr) >> shift;
-          if (add) {
-            mp[0] += last_l;
-            mp[1] += last_r;
-          }
+          last_l = (s * (gl >> 16)) >> 16;
+          last_r = (s * (gr >> 16)) >> 16;
+          if (add) { mp[0] += last_l; mp[1] += last_r; }
           mp += 2;
-          pos += step;
+          rem--;
+          uint32_t t = frac + sf;
+          frac = t & 0xFFFFu;
+          idx += si + (t >> 16);
+          continue;
         }
+
+        /* Fast boundary-free segment: idx + 1 < end guaranteed for all `seg` frames! */
+        int seg = rem;
+        if (step != 0u) {
+          uint32_t dframes = (end - 1u) - idx;
+          if (dframes < 0x8000u) {
+            uint32_t dist32 = (dframes << 16) - frac;
+            uint32_t cnt = (dist32 + step - 1u) / step;
+            if (cnt < (uint32_t)seg) seg = (int)cnt;
+          } else {
+            uint64_t dist64 = ((uint64_t)dframes << 16) - frac;
+            uint64_t cnt = (dist64 + step - 1u) / step;
+            if (cnt < (uint64_t)seg) seg = (int)cnt;
+          }
+        }
+        if (seg < 1) seg = 1;
+        int ramping = (rl > 0);
+        if (ramping && seg > rl) seg = rl;
+
+        if (X.interp) {
+          if (!is16 && !ramping)
+            xm_mix_seg(mp, data, 0, 0, 1, &idx, &frac, si, sf, seg, &gl, &gr, dl, dr, &last_l, &last_r);
+          else if (!is16 && ramping)
+            xm_mix_seg(mp, data, 0, 1, 1, &idx, &frac, si, sf, seg, &gl, &gr, dl, dr, &last_l, &last_r);
+          else if (is16 && !ramping)
+            xm_mix_seg(mp, data, 1, 0, 1, &idx, &frac, si, sf, seg, &gl, &gr, dl, dr, &last_l, &last_r);
+          else
+            xm_mix_seg(mp, data, 1, 1, 1, &idx, &frac, si, sf, seg, &gl, &gr, dl, dr, &last_l, &last_r);
+        } else {
+          if (!is16 && !ramping)
+            xm_mix_seg(mp, data, 0, 0, 0, &idx, &frac, si, sf, seg, &gl, &gr, dl, dr, &last_l, &last_r);
+          else if (!is16 && ramping)
+            xm_mix_seg(mp, data, 0, 1, 0, &idx, &frac, si, sf, seg, &gl, &gr, dl, dr, &last_l, &last_r);
+          else if (is16 && !ramping)
+            xm_mix_seg(mp, data, 1, 0, 0, &idx, &frac, si, sf, seg, &gl, &gr, dl, dr, &last_l, &last_r);
+          else
+            xm_mix_seg(mp, data, 1, 1, 0, &idx, &frac, si, sf, seg, &gl, &gr, dl, dr, &last_l, &last_r);
+        }
+
+        if (ramping) rl -= seg;
+        mp += 2 * seg;
+        rem -= seg;
       }
       ch->last_l = last_l;
       ch->last_r = last_r;
-    ch_done:
-      ch->pos = pos;
+      ch->pos = ((uint64_t)idx << 16) | frac;
     }
     ch->cgl = gl; ch->cgr = gr;
     ch->dgl = dl; ch->dgr = dr; ch->rleft = rl;
@@ -2713,10 +2847,11 @@ void fpga_xm_service(void) {
 #endif
   {
     int free = audio_free();
-    while (free > 2 && X.active) {
-      int n = free > XM_CHUNK ? XM_CHUNK : free;
+    int budget = free > 1024 ? 1024 : free;
+    while (budget > 2 && X.active) {
+      int n = budget > XM_CHUNK ? XM_CHUNK : budget;
       if (X.rate && X.rate < 48000) {
-        int lim = (int)(((int64_t)free * X.rate) / 48000) - 2;
+        int lim = (int)(((int64_t)budget * X.rate) / 48000) - 2;
         if (n > lim) n = lim;
       }
       if (n > X.tleft) n = X.tleft;
@@ -2729,26 +2864,25 @@ void fpga_xm_service(void) {
       
         const int32_t og = X.vol;
         if (X.rate == 48000 || X.rate == 0) {
-          /* No resampling: the mix buffer goes straight out (calling rs_frame per sample was
-           * pure overhead at 48 kHz: a call and a branch for every sample). */
-          for (int i = 0; i < chunk; i++)
-            emit_sample(mixbuf[2 * i], mixbuf[2 * i + 1], og);
+          emit_chunk_48k(mixbuf, chunk, og);
+          budget -= chunk;
         } else {
           int out_count = 0;
-          for (int i = 0; i < chunk && out_count < 512; i++) {
-            int16_t l = (int16_t) mixbuf[2 * i];
-            int16_t r = (int16_t) mixbuf[2 * i + 1];
-            int nout = rs_frame(&X.rs, l, r, (int16_t(*)[2])&fmout_resampled[2 * out_count]);
+          for (int i = 0; i < chunk && out_count < 508; i++) {
+            int32_t l32 = (mixbuf[2 * i] * og) >> 6;
+            int32_t r32 = (mixbuf[2 * i + 1] * og) >> 6;
+            if (l32 > 32767) l32 = 32767; else if (l32 < -32768) l32 = -32768;
+            if (r32 > 32767) r32 = 32767; else if (r32 < -32768) r32 = -32768;
+            int nout = rs_frame(&X.rs, (int16_t)l32, (int16_t)r32, (int16_t(*)[2])&fmout_resampled[2 * out_count]);
             out_count += nout;
           }
-          for (int i = 0; i < out_count; i++)
-            emit_sample(fmout_resampled[2 * i], fmout_resampled[2 * i + 1], og);
+          emit_chunk_16(fmout_resampled, out_count);
+          budget -= out_count;
         }
       
         remaining -= chunk;
       }
     
-      free -= n;
       X.tleft -= n;
       if (X.tleft <= 0) next_tick();
     }
@@ -2899,8 +3033,17 @@ static int parse_xm(uint32_t size) {
   // The reference mixes at 48 kHz; keep that for every module.  Interpolation
   // stays off for very wide songs, where the nearest path is what keeps the
   // FIFO alive on the MCU.
+  /* SW mixer rate: full 48 kHz + 15-bit linear interp up to 16ch;
+     >16ch uses fast 24 kHz nearest-neighbor + 4-pt cubic Hermite upsampling to 48 kHz
+     so dense 32-channel XM modules play smoothly with U=0 alongside 800x600 UI+FFT.
+     HW mixer overrides X.rate = 48000 below when active. */
+#ifdef HOST
   X.rate = 48000;
   X.interp = 1;
+#else
+  X.rate = (X.chn <= 16) ? 48000 : 24000;
+  X.interp = (X.chn <= 16) ? 1 : 0;
+#endif
   if (X.npat > XM_PAT) X.npat = XM_PAT;
   if (X.nins > XM_INS) X.nins = XM_INS;
   if (80u + 256u > size) { set_error("XM: order table"); return -1; }

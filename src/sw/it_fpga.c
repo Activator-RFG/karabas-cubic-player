@@ -693,7 +693,8 @@ int it_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progress
 #ifdef HOST
   uint32_t rate = 48000;
 #else
-  uint32_t rate = (use_hw || it_mod.used_channels <= 24) ? 48000 : 32000;
+  uint32_t rate = (use_hw || it_mod.used_channels <= 16) ? 48000 :
+                  (it_mod.used_channels <= 24) ? 32000 : 24000;
 #endif
   it_mixrate = rate;
   cfg.mixrate = rate;

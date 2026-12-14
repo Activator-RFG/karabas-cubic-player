@@ -80,7 +80,8 @@ static void idle_service(void) {
   /* Software FIFO codecs have an 8192-sample (171 ms) DAC FIFO cushion.
    * During UI draws, skip decoding while >85 ms remains buffered so menus and
    * analyzers paint atomically without mid-draw decode stalls. */
-  if (mp3_active() || flac_fpga_active() || ogg_fpga_active() || wav_fpga_active()) {
+  if (mp3_active() || flac_fpga_active() || ogg_fpga_active() || wav_fpga_active()
+      || fpga_tracker_mixer_kind() == 1) {
     if (audio_free() < 4096) return;
   }
   fmt_service();
@@ -432,7 +433,8 @@ static int play_selected(void) {
     fmt_pause(0);                    /* a new track always starts playing */
     fmt_set_volume(volume_setting);
     /* Pre-fill DAC FIFO cushion (>135 ms) BEFORE resetting underrun stats so U starts at 0. */
-    if (mp3_active() || flac_fpga_active() || ogg_fpga_active() || wav_fpga_active()) {
+    if (mp3_active() || flac_fpga_active() || ogg_fpga_active() || wav_fpga_active()
+        || fpga_tracker_mixer_kind() == 1) {
       for (int p = 0; p < 32 && audio_free() >= 1800; p++) fmt_service();
     }
     audio_reset_stats();
@@ -840,10 +842,12 @@ void player_run(void) {
       u2s(q, audio_under(), 0);
       str_ncpy(mix_msg, b, sizeof(mix_msg));
     }
-    // Keep analyzers & player panel running smoothly; give heavy SW codecs ample headroom
-    uint32_t panel_us = ogg_fpga_active() ? 60000u : mp3_active() ? 45000u : 33000u;
+    // Keep analyzers & player panel running smoothly; give heavy SW codecs/mixers ample headroom
+    uint32_t panel_us = ogg_fpga_active() ? 60000u :
+                        (mp3_active() || fpga_tracker_mixer_kind() == 1) ? 45000u : 33000u;
     if (np_on && (uint32_t) (R_US - np_us) >= panel_us) {
-      if ((mp3_active() || flac_fpga_active() || ogg_fpga_active()) && audio_free() >= 2400) {
+      if ((mp3_active() || flac_fpga_active() || ogg_fpga_active() || fpga_tracker_mixer_kind() == 1)
+          && audio_free() >= 2400) {
         for (int p = 0; p < 3 && audio_free() >= 2400; p++) fmt_service();
       }
       np_us = R_US;
