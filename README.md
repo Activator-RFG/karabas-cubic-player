@@ -1,4 +1,4 @@
-# Cubic Player 1.0 (Karabas Edition)
+# Cubic Player 1.1 (Karabas Edition)
 
 **English** | **[Русский](#русский)**
 

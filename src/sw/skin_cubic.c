@@ -909,7 +909,7 @@ static void ingest_telemetry(const player_view_t *v) {
 // ---- Header (rows 0..4) & Footer (row 49) ----
 
 static void draw_header(const player_view_t *v, int full) {
-  cp_puts(0, 0, "  Cubic Player 1.0 (Karabas Edition)       ", C_WHT, C_BLU);
+  cp_puts(0, 0, "  Cubic Player 1.1 (Karabas Edition)       ", C_WHT, C_BLU);
   if (v->hw_mixer_kind == 2)      cp_putn(43, 0, "[HW]", 7, C_LGRN, C_BLU);
   else if (v->hw_mixer_kind == 1) cp_putn(43, 0, "[SW]", 7, C_LCYN, C_BLU);
   else                            cp_putn(43, 0, v->hw_mixer_mode ? " HW " : " SW ", 7, C_LGRAY, C_BLU);
@@ -1146,7 +1146,7 @@ static void tick_sel_marquee(const player_view_t *v) {
 }
 
 static void draw_files_side_static(void) {
-  cp_puts(67, 6, "CUBIC PLAYER 1.0 KEYS", C_LBLU, C_BLK);
+  cp_puts(67, 6, "CUBIC PLAYER 1.1 KEYS", C_LBLU, C_BLK);
   cp_fill_cells(66, 7, 33, 0xC4, C_BLU, C_BLK);
   static const char *help[] = {
     " f  file selector",
@@ -2210,7 +2210,7 @@ static void draw_help(const player_view_t *v, int full) {
 
   // Bottom bar inside help area
   cp_fill_cells(2, FOOT_ROW - 2, 96, 0xC4, C_BLU, C_BLK);
-  cp_puts(4, FOOT_ROW - 1, "Cubic Player 1.0 (Karabas Edition)", C_LCYN, C_BLK);
+  cp_puts(4, FOOT_ROW - 1, "Cubic Player 1.1 (Karabas Edition)", C_LCYN, C_BLK);
   cp_puts(42, FOOT_ROW - 1, "Press F1, H, Enter, or Esc to close Help", C_YEL, C_BLK);
 }
 
