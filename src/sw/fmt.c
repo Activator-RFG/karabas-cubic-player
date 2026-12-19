@@ -11,8 +11,13 @@
 #include "playlist.h"
 
 extern const fmt_module_t fmt_pt1, fmt_asc, fmt_psc, fmt_sqt, fmt_stp, fmt_vtx, fmt_psg, fmt_mp3, fmt_sid;
-extern const fmt_module_t fmt_mid, fmt_midi, fmt_rmi, fmt_wav, fmt_flac, fmt_ogg, fmt_ym, fmt_vgm, fmt_vgz;
-extern const fmt_module_t fmt_dro, fmt_raw, fmt_wlf, fmt_cmf, fmt_hsc, fmt_rad, fmt_amd, fmt_sa2, fmt_lds;
+extern const fmt_module_t fmt_vt2, fmt_txt, fmt_ftc, fmt_gtr, fmt_st3, fmt_fym, fmt_st1, fmt_ayc, fmt_ay;
+extern const fmt_module_t fmt_chi, fmt_dmm, fmt_dst, fmt_pdt, fmt_sqd, fmt_str, fmt_et1;
+extern const fmt_module_t fmt_gym, fmt_kss, fmt_nsf, fmt_nsfe, fmt_sap, fmt_gbs, fmt_hes, fmt_spc, fmt_s98, fmt_ahx, fmt_hvl, fmt_mdx, fmt_sndh, fmt_sc68, fmt_daw;
+extern const fmt_module_t fmt_fc, fmt_fc13, fmt_fc14, fmt_smod, fmt_bp, fmt_bp3, fmt_tfmx, fmt_mdat;
+extern const fmt_module_t fmt_ts, fmt_mtc, fmt_cop, fmt_tfc, fmt_tfd, fmt_tfm, fmt_tf0, fmt_tfe, fmt_fur, fmt_dmf;
+extern const fmt_module_t fmt_mid, fmt_midi, fmt_rmi, fmt_mus, fmt_xmi, fmt_wav, fmt_flac, fmt_ogg, fmt_ym, fmt_vgm, fmt_vgz;
+extern const fmt_module_t fmt_dro, fmt_raw, fmt_wlf, fmt_cmf, fmt_hsc, fmt_rad, fmt_amd, fmt_sa2, fmt_sat, fmt_lds, fmt_d00, fmt_a2m;
 extern const fmt_module_t fmt_669, fmt_mtm, fmt_ult, fmt_far, fmt_okt, fmt_ptm, fmt_mdl,
   fmt_med, fmt_mmd0, fmt_mmd1, fmt_mmd2, fmt_mmd3, fmt_amf, fmt_gdm, fmt_imf, fmt_psm,
   fmt_j2b, fmt_dbm, fmt_digi, fmt_rtm, fmt_stx, fmt_liq, fmt_mgt, fmt_sfx, fmt_umx,
@@ -26,9 +31,13 @@ static const fmt_module_t *const fmt_modules[] = {
   &fmt_dtm, &fmt_emod, &fmt_fnk, &fmt_wow, &fmt_nst, &fmt_m15, &fmt_flt, &fmt_sym, &fmt_xmf,
   &fmt_ims, &fmt_abk, &fmt_ice, &fmt_hmn,
   &fmt_pt3, &fmt_pt2, &fmt_stc, &fmt_pt1, &fmt_asc, &fmt_psc, &fmt_sqt, &fmt_stp, &fmt_vtx, &fmt_psg, &fmt_ym,
-  &fmt_vgm, &fmt_vgz,
-  &fmt_dro, &fmt_raw, &fmt_wlf, &fmt_cmf, &fmt_hsc, &fmt_rad, &fmt_amd, &fmt_sa2, &fmt_lds,
-  &fmt_mid, &fmt_midi, &fmt_rmi, &fmt_wav, &fmt_flac, &fmt_ogg,
+  &fmt_vt2, &fmt_txt, &fmt_ftc, &fmt_gtr, &fmt_st3, &fmt_fym, &fmt_st1, &fmt_ayc, &fmt_ay,
+  &fmt_chi, &fmt_dmm, &fmt_dst, &fmt_pdt, &fmt_sqd, &fmt_str, &fmt_et1,
+  &fmt_ts, &fmt_mtc, &fmt_daw, &fmt_tfc, &fmt_tfd, &fmt_tfm, &fmt_tf0, &fmt_tfe, &fmt_cop, &fmt_fur, &fmt_dmf,
+  &fmt_vgm, &fmt_vgz, &fmt_s98, &fmt_ahx, &fmt_hvl, &fmt_fc, &fmt_fc13, &fmt_fc14, &fmt_smod, &fmt_bp, &fmt_bp3, &fmt_tfmx, &fmt_mdat,
+  &fmt_nsf, &fmt_nsfe, &fmt_spc, &fmt_sap, &fmt_gbs, &fmt_hes, &fmt_kss, &fmt_gym, &fmt_mdx, &fmt_sndh, &fmt_sc68,
+  &fmt_dro, &fmt_raw, &fmt_wlf, &fmt_cmf, &fmt_hsc, &fmt_rad, &fmt_amd, &fmt_sa2, &fmt_sat, &fmt_lds, &fmt_d00, &fmt_a2m,
+  &fmt_mid, &fmt_midi, &fmt_rmi, &fmt_mus, &fmt_xmi, &fmt_wav, &fmt_flac, &fmt_ogg,
   &fmt_mp3, &fmt_sid
 };
 #define NFMT (sizeof(fmt_modules) / sizeof(fmt_modules[0]))
@@ -73,16 +82,22 @@ static int title_hidden(const char *e) {
 // module automatically appears in the startup panel of the skin unless it is hidden above.
 // The title screen groups the formats by the chip / tracker they come from.
 static const struct { const char *label, *exts; } fmt_groups[] = {
-  { "AY8912 / YM2149",  "pt2, pt3, stc, pt1, asc, psc, sqt, stp, vtx, psg, ym" },
-  { "VGM Chiptunes",    "vgm, vgz (YM2612, OPN, SN, OPL, OPLL, AY, SCC, HuC, GB, NES)" },
-  { "AdLib / OPL3",     "dro, raw, imf, wlf, cmf, hsc, rad, amd, sa2, lds" },
+  { "AY8912 / YM2149",  "pt2, pt3, vt2, txt, stc, st1, st3, pt1, asc, psc, sqt, stp, ftc, gtr, vtx, psg, ym, fym, ayc, ay, ts, mtc, daw" },
+  { "ZX Digital DAC",   "chi, dmm, dst, pdt, sqd, str, et1 (3/4-ch ZX sample trackers)" },
+  { "TurboSound FM",    "tfc, tfd, tfm, tf0, tfe (2x YM2203 FM+SSG)" },
+  { "SAA1099 (SAASnd)", "cop (E-Tracker), vgm/vgz (SAA1099 0xBD)" },
+  { "Furnace / DMF",    "fur, dmf (AY/TS, OPL/OPL3, OPN/YM2612, SAA, SN, GB, NES, SCC, PCE)" },
+  { "VGM / S98 Logs",   "vgm, vgz, s98 (YM2612, OPN/OPNA/OPM, SN, OPL/OPL4, AY, SAA, SCC, HuC)" },
+  { "Amiga Synth",      "ahx, hvl, fc/fc13/fc14/smod, bp/bp3, tfmx/mdat (Paula 4/7-ch)" },
+  { "Console / 68k",    "nsf/nsfe, spc, gbs, sap, hes, kss, gym, mdx (X68k), sndh/sc68 (Atari ST)" },
+  { "AdLib / OPL3",     "dro, raw, imf, wlf, cmf, hsc, rad, amd, sa2, sat, lds, d00, a2m" },
   { "SID8580",          "sid" },
   { "Scream Tracker",   "stm, s3m" },
   { "ProTracker",       "mod" },
   { "FastTracker",      "xm" },
   { "Impulse Tracker",  "it" },
   { "libxmp Trackers",  "mtm, 669, ult, far, okt, ptm, mdl, med, amf, gdm, imf, psm, j2b, dbm, umx, wow..." },
-  { "General MIDI",     "mid, midi, rmi (SAM2695 / SF2)" },
+  { "General MIDI",     "mid, midi, rmi, mus, xmi (SAM2695 / SF2)" },
   { "Digital Audio",    "wav, flac, ogg, mp3" },
   { "Playlists",        "m3u, ayl" },
 };
@@ -225,6 +240,10 @@ int fmt_seek(int32_t delta_s) {
   for (unsigned i = 0; i < NENG; i++)
     if (engines[i]->seek && engines[i]->active()) return engines[i]->seek(delta_s);
   return -1;
+}
+
+int fmt_subsong(int delta, int *cur1, int *total) {
+  return fpga_subsong(delta, cur1, total);
 }
 
 const char *fmt_warning(void) {

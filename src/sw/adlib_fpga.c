@@ -191,6 +191,23 @@ static uint32_t add_ticks_s48(uint32_t ticks) {
   return s;
 }
 
+// Hooks exported for adlib_a2m.c
+void adlib_opl_w(uint16_t reg, uint8_t val) { opl_w(reg, val); }
+void adlib_set_ch_ins(int ch, uint8_t ins) { if (ch >= 0 && ch < 18) A_ch_ins[ch] = ins; }
+void adlib_set_tick_hz(uint32_t hz_num, uint32_t hz_den) {
+  if (!hz_num) hz_num = 50u;
+  if (!hz_den) hz_den = 1u;
+  A_tick_num = ADLIB_SR * hz_den;
+  A_tick_den = hz_num;
+  A_tick_rem = 0;
+}
+
+extern int  a2m_init_buf(const uint8_t *buf, uint32_t len, char *title, int title_cap);
+extern int  a2m_step(void);
+extern void a2m_get_info(int *nch, int *ord, int *slen, int *pat, int *row, int *spd, int *bpm);
+extern int  a2m_inst_name(int idx1, char *dst, int cap);
+extern int  a2m_pattern_dump(fmt_pat_cell_t *dst, int max_rows, int ch_off, int max_ch);
+
 // ============================================================================
 // 1. DRO (DOSBox Raw OPL v1 & v2)
 // ============================================================================
@@ -1103,108 +1120,384 @@ static void amd_step(void) {
 }
 
 // ============================================================================
-// 8. SA2 (Surprise! AdLib Tracker 2 - "SAdT")
+// 8. SA2 / SAT (Surprise! AdLib Tracker v1..v9 - "SAdT")
 // ============================================================================
+static const uint16_t sa2_notetab[12] = {
+  340, 363, 385, 408, 432, 458, 485, 514, 544, 577, 611, 647
+};
+static const uint8_t sa2_vibtab[32] = {
+  1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,
+  16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1
+};
+
 static struct {
   uint8_t  ver;
-  uint8_t  inst[31][15];
+  uint8_t  pat_mode;      // 0=old 5B/cell [pat][row][ch], 1=v7 3B/cell [pat][row][ch], 2=v8/9 trackord
+  uint8_t  notedis;
+  uint8_t  has_arplist;
+  uint16_t active_mask;
+  uint8_t  inst[31][15];  // 0..10 OPL regs, 11=arpstart, 12=arpspeed, 13=arppos, 14=arpspdcnt
+  uint8_t  arplist[256];
+  uint8_t  arpcmd[256];
   uint8_t  order[128];
-  uint8_t  song_len, restart;
+  uint8_t  song_len, restart, npats;
   uint16_t track_map[64][9];
   uint32_t trk_base;
   int      ord, row, speed, cnt, loops;
   uint8_t  ch_ins[9];
-  uint16_t ch_freq[9];
-  uint8_t  ch_oct[9];
+  uint8_t  ch_note[9];
+  uint16_t ch_freq[9], ch_nfreq[9];
+  uint8_t  ch_oct[9], ch_noct[9], ch_key[9];
+  uint8_t  ch_vol1[9], ch_vol2[9];
+  uint8_t  ch_fx[9], ch_i1[9], ch_i2[9];
+  uint8_t  ch_porta[9], ch_vib1[9], ch_vib2[9], ch_vibpos[9], ch_trig[9];
+  uint8_t  ch_arppos[9], ch_arpspdcnt[9];
 } D_sa2;
 
-static void sa2_load_ins(int ch, uint8_t ins) {
-  if (ins >= 31) ins = 0;
-  D_sa2.ch_ins[ch] = ins;
-  A_ch_ins[ch] = (uint8_t)(ins + 1);
-  // SA2 OPL2 register order: C0, 20m, 20c, 60m, 60c, 80m, 80c, E0m, E0c, 40m, 40c
-  const uint8_t *s = D_sa2.inst[ins];
+static void sa2_set_vol(int ch) {
+  const uint8_t *s = D_sa2.inst[D_sa2.ch_ins[ch] % 31];
+  opl_w(0x40u + op_mod[ch], (uint8_t)((63u - D_sa2.ch_vol2[ch]) | (s[9] & 0xC0u)));
+  opl_w(0x40u + op_car[ch], (uint8_t)((63u - D_sa2.ch_vol1[ch]) | (s[10] & 0xC0u)));
+}
+
+static void sa2_set_freq(int ch) {
+  opl_w(0xA0u + (uint8_t)ch, (uint8_t)(D_sa2.ch_freq[ch] & 0xFFu));
+  opl_w(0xB0u + (uint8_t)ch, (uint8_t)((D_sa2.ch_key[ch] ? 0x20u : 0u) |
+        ((D_sa2.ch_oct[ch] & 7u) << 2) | ((D_sa2.ch_freq[ch] >> 8) & 3u)));
+}
+
+static void sa2_set_note(int ch, int note) {
+  if (note <= 0) return;
+  if (note > 96) note = 96;
+  D_sa2.ch_freq[ch] = sa2_notetab[(note - 1) % 12];
+  D_sa2.ch_oct[ch]  = (uint8_t)((note - 1) / 12);
+}
+
+static void sa2_slide_up(int ch, int val) {
+  int f = (int)D_sa2.ch_freq[ch] + val;
+  if (f >= 686 && D_sa2.ch_oct[ch] < 7) { f -= 343; D_sa2.ch_oct[ch]++; }
+  if (f > 1023) f = 1023;
+  D_sa2.ch_freq[ch] = (uint16_t)f;
+}
+
+static void sa2_slide_dn(int ch, int val) {
+  int f = (int)D_sa2.ch_freq[ch] - val;
+  if (f <= 342 && D_sa2.ch_oct[ch] > 0) { f += 343; D_sa2.ch_oct[ch]--; }
+  if (f < 0) f = 0;
+  D_sa2.ch_freq[ch] = (uint16_t)f;
+}
+
+static void sa2_tone_porta(int ch, int spd) {
+  int cur = (int)D_sa2.ch_oct[ch] * 343 + (int)D_sa2.ch_freq[ch];
+  int tgt = (int)D_sa2.ch_noct[ch] * 343 + (int)D_sa2.ch_nfreq[ch];
+  if (cur < tgt) {
+    sa2_slide_up(ch, spd);
+    if ((int)D_sa2.ch_oct[ch] * 343 + (int)D_sa2.ch_freq[ch] > tgt) {
+      D_sa2.ch_freq[ch] = D_sa2.ch_nfreq[ch]; D_sa2.ch_oct[ch] = D_sa2.ch_noct[ch];
+    }
+  } else if (cur > tgt) {
+    sa2_slide_dn(ch, spd);
+    if ((int)D_sa2.ch_oct[ch] * 343 + (int)D_sa2.ch_freq[ch] < tgt) {
+      D_sa2.ch_freq[ch] = D_sa2.ch_nfreq[ch]; D_sa2.ch_oct[ch] = D_sa2.ch_noct[ch];
+    }
+  }
+  sa2_set_freq(ch);
+}
+
+static void sa2_vibrato(int ch) {
+  uint8_t spd = D_sa2.ch_vib1[ch], dep = D_sa2.ch_vib2[ch];
+  if (!spd || !dep) return;
+  int d = (int)sa2_vibtab[D_sa2.ch_vibpos[ch] & 31u] * (int)dep / 16;
+  if (D_sa2.ch_vibpos[ch] & 32u) sa2_slide_dn(ch, d);
+  else sa2_slide_up(ch, d);
+  sa2_set_freq(ch);
+  D_sa2.ch_vibpos[ch] = (uint8_t)((D_sa2.ch_vibpos[ch] + spd) & 63u);
+}
+
+static void sa2_play_note(int ch) {
+  const uint8_t *s = D_sa2.inst[D_sa2.ch_ins[ch] % 31];
   uint8_t m = op_mod[ch], c = op_car[ch];
+  opl_w(0xB0u + (uint8_t)ch, 0);
   opl_w(0xC0u + (uint8_t)ch, s[0]);
   opl_w(0x20u + m, s[1]); opl_w(0x20u + c, s[2]);
   opl_w(0x60u + m, s[3]); opl_w(0x60u + c, s[4]);
   opl_w(0x80u + m, s[5]); opl_w(0x80u + c, s[6]);
   opl_w(0xE0u + m, s[7]); opl_w(0xE0u + c, s[8]);
-  opl_w(0x40u + m, s[9]); opl_w(0x40u + c, s[10]);
+  sa2_set_vol(ch);
+  D_sa2.ch_key[ch] = 1;
+  sa2_set_freq(ch);
+}
+
+static int sa2_read_cell(uint8_t pat, int row, int ch, uint8_t *note, uint8_t *ins, uint8_t *fx, uint8_t *p1, uint8_t *p2) {
+  static const uint8_t convfx[16] = { 0,1,2,3,4,5,6,255,8,255,10,11,12,13,255,15 };
+  if (D_sa2.pat_mode == 0) {
+    uint32_t off = D_sa2.trk_base + ((uint32_t)pat * 64u * 9u + (uint32_t)row * 9u + (uint32_t)ch) * 5u;
+    if (off + 5u > A_len) return 0;
+    uint8_t b0 = A_buf[off];
+    *note = b0 ? (uint8_t)(b0 + D_sa2.notedis) : 0u;
+    *ins  = A_buf[off + 1];
+    *fx   = convfx[A_buf[off + 2] & 0x0Fu];
+    *p1   = A_buf[off + 3];
+    *p2   = A_buf[off + 4];
+    return 1;
+  } else if (D_sa2.pat_mode == 1) {
+    uint32_t off = D_sa2.trk_base + ((uint32_t)pat * 64u * 9u + (uint32_t)row * 9u + (uint32_t)ch) * 3u;
+    if (off + 3u > A_len) return 0;
+    uint8_t b0 = A_buf[off], b1 = A_buf[off + 1], b2 = A_buf[off + 2];
+    *note = b0 >> 1;
+    *ins  = (uint8_t)(((b0 & 1u) << 4) | (b1 >> 4));
+    *fx   = convfx[b1 & 0x0Fu];
+    *p1   = b2 >> 4;
+    *p2   = b2 & 0x0Fu;
+    return 1;
+  } else {
+    uint16_t tr = D_sa2.track_map[pat & 63][ch];
+    if (tr == 0) return 0;
+    uint32_t off = D_sa2.trk_base + (uint32_t)(tr - 1u) * 64u * 3u + (uint32_t)row * 3u;
+    if (off + 3u > A_len) return 0;
+    uint8_t b0 = A_buf[off], b1 = A_buf[off + 1], b2 = A_buf[off + 2];
+    *note = b0 >> 1;
+    *ins  = (uint8_t)(((b0 & 1u) << 4) | (b1 >> 4));
+    *fx   = convfx[b1 & 0x0Fu];
+    *p1   = b2 >> 4;
+    *p2   = b2 & 0x0Fu;
+    return 1;
+  }
 }
 
 static int sa2_init(void) {
-  if (A_len < 2200 || memcmp(A_buf, "SAdT", 4) != 0) return -1;
+  if (A_len < 1024 || memcmp(A_buf, "SAdT", 4) != 0) return -1;
   uint8_t ver = A_buf[4];
   if (ver < 1 || ver > 9) return -1;
   memset(&D_sa2, 0, sizeof(D_sa2));
   D_sa2.ver = ver;
+  D_sa2.active_mask = 0xFFFFu;
+
+  enum {
+    F_ARPLIST = 1 << 7, F_V7PAT = 1 << 6, F_ACTCH = 1 << 5, F_TRKORD = 1 << 4,
+    F_ARP = 1 << 3, F_OLDBPM = 1 << 2, F_OLDPAT = 1 << 1, F_UNK127 = 1 << 0
+  };
+  static const uint8_t stype[10] = {
+    0,
+    F_UNK127 | F_OLDPAT | F_OLDBPM,                        // v1
+    F_OLDPAT | F_OLDBPM,                                   // v2
+    F_OLDPAT | F_OLDBPM,                                   // v3
+    F_ARP | F_OLDPAT | F_OLDBPM,                           // v4
+    F_ARP | F_ARPLIST | F_OLDPAT | F_OLDBPM,               // v5
+    F_ARP | F_ARPLIST | F_OLDPAT | F_OLDBPM,               // v6
+    F_ARP | F_ARPLIST | F_V7PAT,                           // v7
+    F_ARP | F_ARPLIST | F_TRKORD,                          // v8
+    F_ARP | F_ARPLIST | F_TRKORD | F_ACTCH                 // v9
+  };
+  static const uint8_t ndis[10] = { 0, 24, 24, 12, 12, 12, 0, 0, 0, 0 };
+  uint8_t fl = stype[ver];
+  D_sa2.notedis = ndis[ver];
+  D_sa2.pat_mode = (fl & F_OLDPAT) ? 0u : ((fl & F_V7PAT) ? 1u : 2u);
+  D_sa2.has_arplist = (fl & F_ARPLIST) ? 1u : 0u;
+
   uint32_t p = 5;
-  for (int i = 0; i < 31; i++) { memcpy(D_sa2.inst[i], A_buf + p, 15); p += 15; }
-  // Title from first Pascal instrument name (if printable)
-  if (A_buf[p] > 0 && A_buf[p] <= 16) copy_ascii(A_title, (int)sizeof(A_title), A_buf + p + 1, A_buf[p]);
-  // SA2 v8/v9 layout: 29x17 names + 3 pad -> order[128] @966, npats @1094, slen @1096, bpm @1098,
-  // arpeggio[512] @1100..1611, track_map[64][9] (1 byte/ch) @1612..2187, flags(2) @2188, tracks @2190!
-  p = 966;
+  int isz = (fl & F_ARP) ? 15 : 11;
+  if (p + 31u * (uint32_t)isz + 29u * 17u + 3u + 128u > A_len) return -1;
+  for (int i = 0; i < 31; i++) {
+    memcpy(D_sa2.inst[i], A_buf + p, (size_t)isz);
+    p += (uint32_t)isz;
+  }
+
+  // Parse quoted song title from 29x17 instrument names (AdPlug Csa2Loader::gettitle)
+  uint32_t iname_off = p;
+  int found_q = 0, out = 0;
+  for (int i = 0; i < 29 && out < (int)sizeof(A_title) - 1; i++) {
+    for (int j = 1; j < 17 && out < (int)sizeof(A_title) - 1; j++) {
+      uint8_t c = A_buf[iname_off + (uint32_t)i * 17u + (uint32_t)j];
+      if (!c) c = ' ';
+      if (c == '"') {
+        if (!found_q) { found_q = 1; continue; }
+        else { found_q = 2; break; }
+      }
+      if (found_q == 1 && c >= 0x20 && c < 0x7F) A_title[out++] = (char)c;
+    }
+    if (found_q == 2) break;
+    if (found_q == 1 && out > 0 && A_title[out - 1] != ' ' && out < (int)sizeof(A_title) - 1)
+      A_title[out++] = ' ';
+  }
+  while (out > 0 && A_title[out - 1] == ' ') out--;
+  A_title[out] = 0;
+  if (!A_title[0] && A_buf[iname_off] > 0 && A_buf[iname_off] <= 16)
+    copy_ascii(A_title, (int)sizeof(A_title), A_buf + iname_off + 1, A_buf[iname_off]);
+
+  p += 29u * 17u + 3u;
   memcpy(D_sa2.order, A_buf + p, 128); p += 128;
-  uint16_t npats = le16(A_buf + p); p += 2;
-  uint16_t slen  = le16(A_buf + p); p += 2;
-  uint16_t bpm   = le16(A_buf + p); p += 2;
-  (void)npats;
+  if (fl & F_UNK127) p += 127;
+  if (p + 6u > A_len) return -1;
+  uint16_t nop  = le16(A_buf + p); p += 2;
+  uint8_t  slen = A_buf[p++];
+  uint8_t  rpos = A_buf[p++];
+  uint16_t bpm  = le16(A_buf + p); p += 2;
+  if (fl & F_OLDBPM) bpm = (uint16_t)((uint32_t)bpm * 125u / 50u);
   if (bpm < 32 || bpm > 255) bpm = 125;
-  p += 512; // skip arpeggio[256] + arpeggio_cmd[256]
-  if (p + 64u * 9u + 2u > A_len) return -1;
-  for (int pat = 0; pat < 64; pat++)
-    for (int ch = 0; ch < 9; ch++) D_sa2.track_map[pat][ch] = A_buf[p++];
-  p += 2; // active_channels / flags
+  if (nop < 1 || nop > 64 || slen < 1 || slen > 128) return -1;
+
+  if (fl & F_ARPLIST) {
+    if (p + 512u > A_len) return -1;
+    memcpy(D_sa2.arplist, A_buf + p, 256); p += 256;
+    memcpy(D_sa2.arpcmd, A_buf + p, 256);  p += 256;
+  }
+  if (fl & F_TRKORD) {
+    if (p + 64u * 9u > A_len) return -1;
+    for (int pat = 0; pat < 64; pat++)
+      for (int ch = 0; ch < 9; ch++) D_sa2.track_map[pat][ch] = A_buf[p++];
+  }
+  if (fl & F_ACTCH) {
+    if (p + 2u > A_len) return -1;
+    D_sa2.active_mask = le16(A_buf + p); p += 2;
+  }
   D_sa2.trk_base = p;
-  D_sa2.song_len = (uint8_t)((slen > 0 && slen <= 128) ? slen : 1);
-  D_sa2.speed = 6; D_sa2.cnt = 1;
+  D_sa2.npats = (uint8_t)nop;
+  D_sa2.song_len = slen;
+  D_sa2.restart = (rpos < slen) ? rpos : 0;
+  D_sa2.speed = 6; D_sa2.cnt = 0;
   A_tick_num = ADLIB_SR * 5u; A_tick_den = (uint32_t)bpm * 2u; A_tick_rem = 0;
-  A_song_len = D_sa2.song_len; A_speed = 6; A_bpm = bpm; A_nch = 9;
+  A_song_len = slen; A_speed = 6; A_bpm = bpm; A_nch = 9;
   return 0;
 }
 
 static void sa2_step(void) {
   A_wait_s48 = add_ticks_s48(1);
-  if (--D_sa2.cnt > 0) return;
-  D_sa2.cnt = D_sa2.speed;
-  if (D_sa2.ord >= D_sa2.song_len) { A_active = 0; A_ended = 1; return; }
-  uint8_t pat = D_sa2.order[D_sa2.ord] & 63u;
-  A_order = D_sa2.ord; A_pattern = pat; A_row = D_sa2.row; A_speed = D_sa2.speed;
-  int pat_break = -1;
+  if (!D_sa2.speed) { A_active = 0; A_ended = 1; return; }
 
+  // Per-tick effects & special arpeggio
   for (int ch = 0; ch < 9; ch++) {
-    uint16_t tr = D_sa2.track_map[pat][ch];
-    if (tr == 0) continue; // 0 = empty track, 1..N = track (tr - 1)
-    uint32_t off = D_sa2.trk_base + (uint32_t)(tr - 1u) * 64u * 3u + (uint32_t)D_sa2.row * 3u;
-    if (off + 3u > A_len) continue;
-    uint8_t b0 = A_buf[off], b1 = A_buf[off + 1], b2 = A_buf[off + 2];
-    uint8_t note = b0 >> 1;
-    uint8_t ins  = (uint8_t)(((b0 & 1u) << 4) | (b1 >> 4));
-    uint8_t fx   = b1 & 0x0Fu;
-    if (ins) sa2_load_ins(ch, (uint8_t)(ins - 1));
-    if (note >= 1 && note <= 96) {
-      int n = note - 1;
-      uint16_t fn = fnum_hsc[n % 12];
-      uint8_t oct = (uint8_t)(n / 12); if (oct > 7) oct = 7;
-      D_sa2.ch_freq[ch] = fn; D_sa2.ch_oct[ch] = oct;
-      opl_w(0xB0u + (uint8_t)ch, (uint8_t)((oct << 2) | (fn >> 8)));
-      opl_w(0xA0u + (uint8_t)ch, (uint8_t)(fn & 0xFF));
-      opl_w(0xB0u + (uint8_t)ch, (uint8_t)(0x20u | (oct << 2) | (fn >> 8)));
+    const uint8_t *ins = D_sa2.inst[D_sa2.ch_ins[ch] % 31];
+    if (D_sa2.has_arplist && ins[11]) {
+      if (D_sa2.ch_arpspdcnt[ch]) D_sa2.ch_arpspdcnt[ch]--;
+      else if (D_sa2.arpcmd[D_sa2.ch_arppos[ch]] != 255u) {
+        uint8_t cmd = D_sa2.arpcmd[D_sa2.ch_arppos[ch]];
+        uint8_t val = D_sa2.arplist[D_sa2.ch_arppos[ch]];
+        if (cmd == 252u) {
+          D_sa2.ch_vol1[ch] = D_sa2.ch_vol2[ch] = (val > 63u) ? 63u : val;
+          sa2_set_vol(ch);
+        } else if (cmd == 253u) {
+          D_sa2.ch_key[ch] = 0; sa2_set_freq(ch);
+        } else if (cmd == 254u) {
+          D_sa2.ch_arppos[ch] = val;
+        } else if (cmd) {
+          if (cmd / 10u) opl_w(0xE0u + op_car[ch], (uint8_t)(cmd / 10u - 1u));
+          if (cmd % 10u) opl_w(0xE0u + op_mod[ch], (uint8_t)((cmd % 10u) - 1u));
+        }
+        if (cmd != 252u) {
+          val = D_sa2.arplist[D_sa2.ch_arppos[ch]];
+          if (val <= 96u) sa2_set_note(ch, (int)D_sa2.ch_note[ch] + (int)val);
+          else if (val >= 100u) sa2_set_note(ch, (int)val - 100);
+        } else sa2_set_note(ch, D_sa2.ch_note[ch]);
+        sa2_set_freq(ch);
+        if (D_sa2.arpcmd[D_sa2.ch_arppos[ch]] != 255u) D_sa2.ch_arppos[ch]++;
+        D_sa2.ch_arpspdcnt[ch] = ins[12] ? (uint8_t)(ins[12] - 1u) : 0u;
+      }
     }
-    if (fx == 0x0Du) pat_break = (b2 >> 4) * 10 + (b2 & 15);
-    else if (fx == 0x0Fu && b2) {
-      if (b2 < 32) { D_sa2.speed = b2; D_sa2.cnt = b2; }
-      else { A_bpm = b2; A_tick_num = ADLIB_SR * 5u; A_tick_den = (uint32_t)b2 * 2u; }
-    } else if (fx == 0x0Cu) {
-      uint8_t v = (b2 > 63) ? 0 : (uint8_t)(63 - b2);
-      const uint8_t *s = D_sa2.inst[D_sa2.ch_ins[ch]];
-      opl_w(0x40u + op_car[ch], (uint8_t)((s[10] & 0xC0u) | v));
+
+    uint8_t i1 = D_sa2.ch_i1[ch], i2 = D_sa2.ch_i2[ch];
+    uint8_t info = (uint8_t)((i1 << 4) | i2);
+    switch (D_sa2.ch_fx[ch]) {
+      case 0: if (info) {
+        D_sa2.ch_trig[ch] = (uint8_t)((D_sa2.ch_trig[ch] + 1u) % 3u);
+        int semi = (D_sa2.ch_trig[ch] == 1) ? i1 : (D_sa2.ch_trig[ch] == 2 ? i2 : 0);
+        sa2_set_note(ch, (int)D_sa2.ch_note[ch] + semi);
+        sa2_set_freq(ch);
+      } break;
+      case 1: sa2_slide_up(ch, info); sa2_set_freq(ch); break;
+      case 2: sa2_slide_dn(ch, info); sa2_set_freq(ch); break;
+      case 3: sa2_tone_porta(ch, D_sa2.ch_porta[ch]); break;
+      case 4: sa2_vibrato(ch); break;
+      case 5: case 6:
+        if (D_sa2.ch_fx[ch] == 5) sa2_tone_porta(ch, D_sa2.ch_porta[ch]);
+        else sa2_vibrato(ch);
+        /* fall through */
+      case 10:
+        if ((D_sa2.cnt & 3) == 0) {
+          if (i1) {
+            int v1 = (int)D_sa2.ch_vol1[ch] + i1; D_sa2.ch_vol1[ch] = (uint8_t)(v1 > 63 ? 63 : v1);
+            int v2 = (int)D_sa2.ch_vol2[ch] + i1; D_sa2.ch_vol2[ch] = (uint8_t)(v2 > 63 ? 63 : v2);
+          } else {
+            int v1 = (int)D_sa2.ch_vol1[ch] - i2; D_sa2.ch_vol1[ch] = (uint8_t)(v1 < 0 ? 0 : v1);
+            int v2 = (int)D_sa2.ch_vol2[ch] - i2; D_sa2.ch_vol2[ch] = (uint8_t)(v2 < 0 ? 0 : v2);
+          }
+          sa2_set_vol(ch);
+        }
+        break;
     }
   }
-  if (pat_break >= 0) { D_sa2.row = pat_break < 64 ? pat_break : 0; D_sa2.ord++; }
-  else if (++D_sa2.row >= 64) { D_sa2.row = 0; D_sa2.ord++; }
+
+  if (D_sa2.cnt > 0) { D_sa2.cnt--; return; }
+
+  if (D_sa2.ord >= D_sa2.song_len) { A_active = 0; A_ended = 1; return; }
+  uint8_t pat = D_sa2.order[D_sa2.ord];
+  if (pat >= 0x80u || pat >= D_sa2.npats) { A_active = 0; A_ended = 1; return; }
+  A_order = D_sa2.ord; A_pattern = pat; A_row = D_sa2.row; A_speed = D_sa2.speed;
+
+  int pbreak = 0, next_ord = -1, next_row = -1;
+  for (int ch = 0; ch < 9; ch++) {
+    if (!((D_sa2.active_mask >> (15 - ch)) & 1u)) continue;
+    uint8_t note = 0, ins = 0, fx = 0, p1 = 0, p2 = 0;
+    if (!sa2_read_cell(pat, D_sa2.row, ch, &note, &ins, &fx, &p1, &p2)) continue;
+    if (ins >= 1 && ins <= 31) {
+      D_sa2.ch_ins[ch] = (uint8_t)(ins - 1);
+      A_ch_ins[ch] = ins;
+      D_sa2.ch_vol1[ch] = (uint8_t)(63u - (D_sa2.inst[ins - 1][10] & 63u));
+      D_sa2.ch_vol2[ch] = (uint8_t)(63u - (D_sa2.inst[ins - 1][9] & 63u));
+      sa2_set_vol(ch);
+    }
+    int donote = 0;
+    if (note && fx != 3) {
+      D_sa2.ch_note[ch] = note;
+      sa2_set_note(ch, note);
+      D_sa2.ch_nfreq[ch] = D_sa2.ch_freq[ch];
+      D_sa2.ch_noct[ch]  = D_sa2.ch_oct[ch];
+      D_sa2.ch_arppos[ch] = D_sa2.inst[D_sa2.ch_ins[ch] % 31][11];
+      D_sa2.ch_arpspdcnt[ch] = 0;
+      if (note != 127u) donote = 1;
+    }
+    D_sa2.ch_fx[ch] = fx; D_sa2.ch_i1[ch] = p1; D_sa2.ch_i2[ch] = p2;
+    if (donote) sa2_play_note(ch);
+
+    uint8_t info = (uint8_t)((p1 << 4) | p2);
+    switch (fx) {
+      case 3:
+        if (note && note <= 96u) {
+          D_sa2.ch_nfreq[ch] = sa2_notetab[(note - 1) % 12];
+          D_sa2.ch_noct[ch]  = (uint8_t)((note - 1) / 12);
+        }
+        if (info) D_sa2.ch_porta[ch] = info;
+        break;
+      case 4:
+        if (info) { D_sa2.ch_vib1[ch] = p1; D_sa2.ch_vib2[ch] = p2; }
+        break;
+      case 8:
+        D_sa2.ch_key[ch] = 0; sa2_set_freq(ch);
+        break;
+      case 11:
+        pbreak = 1; next_ord = info; next_row = 0;
+        break;
+      case 12:
+        D_sa2.ch_vol1[ch] = D_sa2.ch_vol2[ch] = (info > 63u) ? 63u : info;
+        sa2_set_vol(ch);
+        break;
+      case 13:
+        if (!pbreak) { pbreak = 1; next_ord = D_sa2.ord + 1; next_row = (info < 64u) ? info : 0; }
+        break;
+      case 15:
+        if (info == 0) { A_active = 0; A_ended = 1; return; }
+        else if (info <= 0x1Fu) D_sa2.speed = info;
+        else if (info >= 0x32u) { A_bpm = info; A_tick_num = ADLIB_SR * 5u; A_tick_den = (uint32_t)info * 2u; }
+        break;
+    }
+  }
+  D_sa2.cnt = D_sa2.speed > 0 ? (D_sa2.speed - 1) : 0;
+  if (pbreak) {
+    if (next_ord <= D_sa2.ord && next_row == 0) { A_active = 0; A_ended = 1; return; }
+    D_sa2.ord = next_ord; D_sa2.row = next_row;
+  } else if (++D_sa2.row >= 64) {
+    D_sa2.row = 0; D_sa2.ord++;
+  }
   if (D_sa2.ord >= D_sa2.song_len) { A_active = 0; A_ended = 1; }
 }
 
@@ -1334,6 +1627,422 @@ static void lds_step(void) {
 }
 
 // ============================================================================
+// 10. D00 (EdLib / Vibrants JCH v0..v4 + subsongs!)
+// ============================================================================
+typedef struct {
+  uint32_t order_off;
+  uint16_t ordpos, pattpos, del, speed, rhcnt, key, freq, inst;
+  uint16_t spfx, ispfx, irhcnt;
+  int16_t  transpose, slide, slideval, vibspeed;
+  uint8_t  seqend, vol, vibdepth, fxdel, modvol, cvol, levpuls;
+  uint8_t  frameskip, nextnote, note, ilevpuls, trigger, fxflag;
+} d00_ch_t;
+
+static struct {
+  const uint8_t *base;
+  uint32_t len;
+  uint8_t  ver, speed_hz, nsub, cursub;
+  uint16_t tpoin_off, seq_off, inst_off, spfx_off, lpul_off;
+  int      has_spfx, has_lpul;
+  d00_ch_t ch[9];
+} D_d00;
+
+static inline int d00_ok(uint32_t off, uint32_t sz) {
+  return off <= D_d00.len && sz <= D_d00.len - off;
+}
+static inline const uint8_t *d00_inst_p(uint16_t idx) {
+  uint32_t off = (uint32_t)D_d00.inst_off + (uint32_t)idx * 16u;
+  return d00_ok(off, 16u) ? (D_d00.base + off) : NULL;
+}
+static inline const uint8_t *d00_spfx_p(uint16_t idx) {
+  if (!D_d00.has_spfx) return NULL;
+  uint32_t off = (uint32_t)D_d00.spfx_off + (uint32_t)idx * 8u;
+  return d00_ok(off, 8u) ? (D_d00.base + off) : NULL;
+}
+static inline const uint8_t *d00_lpul_p(uint8_t idx) {
+  if (!D_d00.has_lpul) return NULL;
+  uint32_t off = (uint32_t)D_d00.lpul_off + (uint32_t)idx * 4u;
+  return d00_ok(off, 4u) ? (D_d00.base + off) : NULL;
+}
+
+static void d00_setvolume(int c) {
+  const uint8_t *in = d00_inst_p(D_d00.ch[c].inst);
+  if (!in) return;
+  int cv = 63 - ((63 - (int)(in[2] & 63u)) * (63 - (int)D_d00.ch[c].vol)) / 63;
+  opl_w(0x40u + op_car[c], (uint8_t)((cv & 63) | (in[2] & 0xC0u)));
+  if (in[10] & 1u) {
+    int mv = 63 - ((63 - (int)D_d00.ch[c].modvol) * (63 - (int)D_d00.ch[c].vol)) / 63;
+    opl_w(0x40u + op_mod[c], (uint8_t)((mv & 63) | (in[7] & 0xC0u)));
+  } else {
+    opl_w(0x40u + op_mod[c], (uint8_t)((D_d00.ch[c].modvol & 63u) | (in[7] & 0xC0u)));
+  }
+}
+
+static void d00_setfreq(int c) {
+  uint16_t f = D_d00.ch[c].freq;
+  if (D_d00.ver == 4) {
+    const uint8_t *in = d00_inst_p(D_d00.ch[c].inst);
+    if (in) f = (uint16_t)(f + in[11]);
+  }
+  f = (uint16_t)(f + D_d00.ch[c].slideval);
+  opl_w(0xA0u + (uint8_t)c, (uint8_t)(f & 0xFFu));
+  opl_w(0xB0u + (uint8_t)c, (uint8_t)(((f >> 8) & 0x1Fu) | (D_d00.ch[c].key ? 0x20u : 0u)));
+}
+
+static void d00_setinst(int c) {
+  const uint8_t *in = d00_inst_p(D_d00.ch[c].inst);
+  if (!in) return;
+  uint8_t m = op_mod[c], cr = op_car[c];
+  opl_w(0x60u + cr, in[0]);
+  opl_w(0x80u + cr, in[1]);
+  opl_w(0x20u + cr, in[3]);
+  opl_w(0xE0u + cr, in[4]);
+  opl_w(0x60u + m,  in[5]);
+  opl_w(0x80u + m,  in[6]);
+  opl_w(0x20u + m,  in[8]);
+  opl_w(0xE0u + m,  in[9]);
+  if (D_d00.ver) opl_w(0xC0u + (uint8_t)c, in[10]);
+  else opl_w(0xC0u + (uint8_t)c, (uint8_t)((in[10] << 1) + (in[11] & 1u)));
+  A_ch_ins[c] = (uint8_t)((D_d00.ch[c].inst & 127u) + 1u);
+}
+
+static void d00_playnote(int c) {
+  opl_w(0xB0u + (uint8_t)c, 0);
+  d00_setinst(c);
+  D_d00.ch[c].key = 1;
+  d00_setfreq(c);
+  d00_setvolume(c);
+}
+
+static void d00_vibrato(int c) {
+  if (!D_d00.ch[c].vibdepth) return;
+  if (D_d00.ch[c].trigger) D_d00.ch[c].trigger--;
+  else {
+    D_d00.ch[c].trigger = D_d00.ch[c].vibdepth;
+    D_d00.ch[c].vibspeed = (int16_t)(-D_d00.ch[c].vibspeed);
+  }
+  D_d00.ch[c].freq = (uint16_t)(D_d00.ch[c].freq + D_d00.ch[c].vibspeed);
+  d00_setfreq(c);
+}
+
+static void d00_rewind(int sub) {
+  if (sub < 0 || sub >= D_d00.nsub) sub = 0;
+  D_d00.cursub = (uint8_t)sub;
+  memset(D_d00.ch, 0, sizeof(D_d00.ch));
+  uint32_t dofs = (uint32_t)D_d00.tpoin_off + (uint32_t)sub * 32u;
+  uint8_t tpoin[32];
+  if (d00_ok(dofs, 32u)) memcpy(tpoin, D_d00.base + dofs, 32);
+  else memset(tpoin, 0, 32);
+
+  for (int i = 0; i < 9; i++) {
+    uint16_t ptr = le16(tpoin + i * 2);
+    if (ptr && d00_ok(ptr, 4u)) {
+      D_d00.ch[i].speed = le16(D_d00.base + ptr);
+      D_d00.ch[i].order_off = (uint32_t)ptr + 2u;
+    } else {
+      D_d00.ch[i].speed = 0;
+      D_d00.ch[i].order_off = 0;
+    }
+    D_d00.ch[i].ispfx = 0xFFFFu; D_d00.ch[i].spfx = 0xFFFFu;
+    D_d00.ch[i].ilevpuls = 0xFFu; D_d00.ch[i].levpuls = 0xFFu;
+    D_d00.ch[i].cvol = tpoin[18 + i] & 0x7Fu;
+    D_d00.ch[i].vol = D_d00.ch[i].cvol;
+  }
+  opl_init_clean();
+  A_tick_num = ADLIB_SR;
+  A_tick_den = D_d00.speed_hz ? D_d00.speed_hz : 70u;
+  A_tick_rem = 0;
+  A_played_s48 = 0;
+  A_wait_s48 = 0;
+  A_nch = 9;
+  A_order = 0; A_pattern = 0; A_row = 0;
+  A_song_len = 64; A_speed = D_d00.ch[0].speed ? D_d00.ch[0].speed : 6;
+  A_bpm = (int)((uint32_t)A_tick_den * 5u / 2u);
+}
+
+static int d00_init(void) {
+  if (A_len < 16u) return -1;
+  memset(&D_d00, 0, sizeof(D_d00));
+  int ver1 = 0;
+  uint32_t hstart = 0;
+
+  if (A_len >= 119u && memcmp(A_buf, "JCH\x26\x02\x66", 6) == 0 && (A_buf[7] & 0x80u)) {
+    // Reheadered old v0/v1 song at 0x6B
+    if (A_len < 0x6Bu + 15u) return -1;
+    hstart = 0x6Bu;
+    ver1 = 1;
+  } else if (A_len >= 119u && memcmp(A_buf, "JCH\x26\x02\x66", 6) == 0 &&
+             A_buf[6] == 0 && A_buf[9] > 0 && A_buf[10] == 0 &&
+             A_buf[7] >= 2 && A_buf[7] <= 4) {
+    ver1 = 0;
+  } else if (A_buf[0] <= 1 && A_buf[2] > 0) {
+    ver1 = 1;
+  } else {
+    return -1;
+  }
+
+  D_d00.base = A_buf + hstart;
+  D_d00.len  = A_len - hstart;
+  if (!ver1) {
+    if (D_d00.len < 119u) return -1;
+    D_d00.ver       = D_d00.base[7];
+    D_d00.speed_hz  = D_d00.base[8] ? D_d00.base[8] : 70u;
+    D_d00.nsub      = D_d00.base[9];
+    D_d00.tpoin_off = le16(D_d00.base + 107);
+    D_d00.seq_off   = le16(D_d00.base + 109);
+    D_d00.inst_off  = le16(D_d00.base + 111);
+    D_d00.spfx_off  = le16(D_d00.base + 115);
+    if (D_d00.seq_off >= D_d00.len || D_d00.inst_off >= D_d00.len) return -1;
+    copy_ascii(A_title, (int)sizeof(A_title), D_d00.base + 11, 32);
+  } else {
+    if (D_d00.len < 15u) return -1;
+    D_d00.ver       = D_d00.base[0];
+    D_d00.speed_hz  = (D_d00.ver == 0 || !D_d00.base[1]) ? 70u : D_d00.base[1];
+    D_d00.nsub      = D_d00.base[2];
+    D_d00.tpoin_off = le16(D_d00.base + 3);
+    D_d00.seq_off   = le16(D_d00.base + 5);
+    D_d00.inst_off  = le16(D_d00.base + 7);
+    D_d00.lpul_off  = le16(D_d00.base + 11);
+    if (D_d00.seq_off >= D_d00.len || D_d00.inst_off >= D_d00.len) return -1;
+  }
+  if (D_d00.ver == 1 && D_d00.lpul_off < D_d00.len) D_d00.has_lpul = 1;
+  else if (D_d00.ver == 2 && D_d00.spfx_off < D_d00.len) { D_d00.lpul_off = D_d00.spfx_off; D_d00.has_lpul = 1; }
+  else if (D_d00.ver == 4 && D_d00.spfx_off < D_d00.len) D_d00.has_spfx = 1;
+
+  d00_rewind(0);
+  return 0;
+}
+
+static void d00_step(void) {
+  A_wait_s48 = add_ticks_s48(1);
+
+  // Per-tick effects (slide, vibrato, SpFX, LevPuls)
+  for (int c = 0; c < 9; c++) {
+    d00_ch_t *ch = &D_d00.ch[c];
+    ch->slideval = (int16_t)(ch->slideval + ch->slide);
+    d00_setfreq(c);
+    d00_vibrato(c);
+
+    if (ch->spfx != 0xFFFFu) {
+      if (ch->fxdel) ch->fxdel--;
+      else {
+        const uint8_t *sp = d00_spfx_p(ch->spfx);
+        uint16_t nxt = sp ? le16(sp + 6) : 0xFFFFu;
+        ch->spfx = nxt;
+        sp = (nxt != 0xFFFFu) ? d00_spfx_p(nxt) : NULL;
+        if (!sp) { ch->spfx = 0xFFFFu; }
+        else {
+          ch->fxdel = sp[5];
+          uint16_t inr = le16(sp);
+          ch->inst = inr & 0x0FFFu;
+          if (sp[3] != 0xFFu) ch->modvol = sp[3];
+          d00_setinst(c);
+          uint8_t note = (inr & 0x8000u) ? (uint8_t)sp[2] : (uint8_t)((int8_t)sp[2] + (int)ch->note);
+          ch->freq = (uint16_t)(sa2_notetab[note % 12] + ((note / 12) << 10));
+          d00_setfreq(c);
+        }
+      }
+      if (ch->spfx != 0xFFFFu) {
+        const uint8_t *sp = d00_spfx_p(ch->spfx);
+        if (sp) {
+          ch->modvol = (uint8_t)((ch->modvol + (int8_t)sp[4]) & 63u);
+          d00_setvolume(c);
+        }
+      }
+    }
+
+    if (ch->levpuls != 0xFFu) {
+      if (ch->frameskip) ch->frameskip--;
+      else {
+        const uint8_t *in = d00_inst_p(ch->inst);
+        if (in) {
+          ch->frameskip = in[12];
+          if (ch->fxdel) ch->fxdel--;
+          else {
+            const uint8_t *lp = d00_lpul_p(ch->levpuls);
+            if (lp && lp[3] > 0) {
+              ch->levpuls = (uint8_t)(lp[3] - 1u);
+              lp = d00_lpul_p(ch->levpuls);
+              if (lp) {
+                ch->fxdel = lp[2];
+                if (lp[0] != 0xFFu) ch->modvol = lp[0];
+              }
+            }
+          }
+          const uint8_t *lp = d00_lpul_p(ch->levpuls);
+          if (lp) {
+            ch->modvol = (uint8_t)((ch->modvol + (int8_t)lp[1]) & 63u);
+            d00_setvolume(c);
+          }
+        }
+      }
+    }
+  }
+
+  // Song handling across 9 channels
+  int trackend = 0;
+  for (int c = 0; c < 9; c++) {
+    d00_ch_t *ch = &D_d00.ch[c];
+    if (D_d00.ver < 3 ? (ch->del > 0) : (ch->del <= 0x7Fu)) {
+      if (D_d00.ver == 4 && ch->nextnote) {
+        const uint8_t *in = d00_inst_p(ch->inst);
+        if (in && ch->del == in[12]) opl_w(0x80u + op_car[c], in[13]);
+      }
+      if (D_d00.ver < 3) ch->del--;
+      else if (ch->speed) ch->del = (uint16_t)(ch->del + ch->speed);
+      else ch->seqend = 1;
+    } else {
+      if (ch->speed) {
+        if (D_d00.ver < 3) ch->del = ch->speed;
+        else ch->del = (uint16_t)((ch->del & 0x7Fu) + ch->speed);
+      } else { ch->seqend = 1; continue; }
+
+      if (ch->rhcnt) { ch->rhcnt--; continue; }
+
+      int guard = 0;
+    d00_readorder:
+      if (++guard > 32 || !ch->order_off || !d00_ok(ch->order_off + (uint32_t)ch->ordpos * 2u, 2u)) {
+        ch->seqend = 1; continue;
+      }
+      uint16_t ord = le16(D_d00.base + ch->order_off + (uint32_t)ch->ordpos * 2u);
+      if (ord == 0xFFFEu) { ch->seqend = 1; continue; }
+      if (ord == 0xFFFFu) {
+        ch->seqend = 1;
+        if (!d00_ok(ch->order_off + (uint32_t)(ch->ordpos + 1u) * 2u, 2u)) continue;
+        ch->ordpos = le16(D_d00.base + ch->order_off + (uint32_t)(ch->ordpos + 1u) * 2u);
+        goto d00_readorder;
+      }
+      if (ord >= 0x9000u) {
+        ch->speed = ord & 0xFFu;
+        ord = (ch->ordpos > 0) ? le16(D_d00.base + ch->order_off + (uint32_t)(ch->ordpos - 1u) * 2u) : 0u;
+        ch->ordpos++;
+      } else if (ord >= 0x8000u) {
+        ch->transpose = (int16_t)(ord & 0xFFu);
+        if (ord & 0x100u) ch->transpose = (int16_t)(-ch->transpose);
+        ch->ordpos++;
+        if (!d00_ok(ch->order_off + (uint32_t)ch->ordpos * 2u, 2u)) { ch->seqend = 1; continue; }
+        ord = le16(D_d00.base + ch->order_off + (uint32_t)ch->ordpos * 2u);
+      }
+      if (!d00_ok((uint32_t)D_d00.seq_off + (uint32_t)ord * 2u, 2u)) { ch->seqend = 1; continue; }
+      uint16_t pat_off = le16(D_d00.base + D_d00.seq_off + (uint32_t)ord * 2u);
+      if (!d00_ok(pat_off, 2u)) { ch->seqend = 1; continue; }
+
+      if (c == 0) { A_order = ch->ordpos; A_pattern = ord & 0xFF; A_row = ch->pattpos & 63; }
+      ch->fxflag = 0;
+
+      int sguard = 0;
+    d00_readseq:
+      if (++sguard > 32) continue;
+      if (!D_d00.ver) ch->rhcnt = ch->irhcnt;
+      uint16_t pval = d00_ok((uint32_t)pat_off + (uint32_t)ch->pattpos * 2u, 2u)
+                      ? le16(D_d00.base + pat_off + (uint32_t)ch->pattpos * 2u) : 0xFFFFu;
+      if (pval == 0xFFFFu) {
+        ch->pattpos = 0;
+        ch->ordpos++;
+        goto d00_readorder;
+      }
+      uint8_t cnt = (uint8_t)(pval >> 8);
+      uint8_t note = (uint8_t)(pval & 0xFFu);
+      uint8_t fx = (uint8_t)(pval >> 12);
+      uint16_t fxop = pval & 0x0FFFu;
+      ch->pattpos++;
+      uint16_t nxtv = d00_ok((uint32_t)pat_off + (uint32_t)ch->pattpos * 2u, 2u)
+                      ? le16(D_d00.base + pat_off + (uint32_t)ch->pattpos * 2u) : 0u;
+      ch->nextnote = (uint8_t)(nxtv & 0x7Fu);
+
+      if (D_d00.ver ? (cnt < 0x40u) : (!fx)) {
+        if (note == 0 || note == 0x80u || note == 0x7Eu) {
+          if (note == 0 || (note == 0x80u && D_d00.ver)) {
+            ch->key = 0; d00_setfreq(c);
+          }
+          if (D_d00.ver) ch->rhcnt = cnt;
+          ch->nextnote = 0;
+        } else {
+          if (!(ch->fxflag & 1u)) ch->vibdepth = 0;
+          if (!(ch->fxflag & 2u)) ch->slideval = ch->slide = 0;
+          if (D_d00.ver) {
+            if (note > 0x80u) note = (uint8_t)(note - 0x80u);
+            else note = (uint8_t)((int)note + ch->transpose);
+            ch->note = note;
+            if (ch->ispfx != 0xFFFFu && cnt < 0x20u) {
+              const uint8_t *sp = d00_spfx_p(ch->ispfx);
+              if (sp) {
+                ch->spfx = ch->ispfx;
+                uint16_t inr = le16(sp);
+                note = (inr & 0x8000u) ? (uint8_t)sp[2] : (uint8_t)(note + (int8_t)sp[2]);
+                ch->inst = inr & 0x0FFFu;
+                ch->fxdel = sp[5];
+                const uint8_t *in = d00_inst_p(ch->inst);
+                ch->modvol = (sp[3] != 0xFFu) ? sp[3] : (in ? (in[7] & 63u) : 0u);
+              }
+            }
+            if (ch->ilevpuls != 0xFFu && cnt < 0x20u) {
+              const uint8_t *lp = d00_lpul_p(ch->ilevpuls);
+              const uint8_t *in = d00_inst_p(ch->inst);
+              if (lp && in) {
+                ch->levpuls = ch->ilevpuls;
+                ch->fxdel = lp[2];
+                ch->frameskip = in[12];
+                ch->modvol = (lp[0] != 0xFFu) ? lp[0] : (in[7] & 63u);
+              }
+            }
+            ch->freq = (uint16_t)(sa2_notetab[note % 12] + ((note / 12) << 10));
+            if (cnt < 0x20u) d00_playnote(c);
+            else { d00_setfreq(c); cnt -= 0x20u; }
+            ch->rhcnt = cnt;
+          } else {
+            if (cnt < 2u) note = (uint8_t)((int)note + ch->transpose);
+            ch->note = note;
+            ch->freq = (uint16_t)(sa2_notetab[note % 12] + ((note / 12) << 10));
+            if (cnt == 1u) d00_setfreq(c);
+            else d00_playnote(c);
+          }
+        }
+      } else {
+        switch (fx) {
+          case 6: {
+            uint16_t save = ch->inst; ch->inst = 0; d00_playnote(c); ch->inst = save;
+            ch->rhcnt = fxop;
+            continue;
+          }
+          case 7:
+            ch->vibspeed = (int16_t)(fxop & 0xFFu);
+            ch->vibdepth = (uint8_t)(fxop >> 8);
+            ch->trigger  = (uint8_t)(fxop >> 9);
+            ch->fxflag |= 1u;
+            break;
+          case 8: if (!D_d00.ver) ch->irhcnt = fxop; break;
+          case 9: {
+            int v = (int)(fxop & 63u) + (int)ch->cvol;
+            ch->vol = (uint8_t)(v < 63 ? v : 63);
+            d00_setvolume(c);
+            break;
+          }
+          case 0xB: if (D_d00.ver == 4) ch->ispfx = fxop; break;
+          case 0xC: {
+            ch->ispfx = 0xFFFFu; ch->spfx = 0xFFFFu;
+            ch->inst = fxop;
+            const uint8_t *in = d00_inst_p(fxop);
+            if (!in) { ch->modvol = 0; ch->levpuls = ch->ilevpuls = 0xFFu; }
+            else {
+              ch->modvol = in[7] & 63u;
+              if (D_d00.ver >= 1 && D_d00.ver < 3 && in[11]) ch->ilevpuls = (uint8_t)(in[11] - 1u);
+              else ch->ilevpuls = ch->levpuls = 0xFFu;
+            }
+            break;
+          }
+          case 0xD: ch->slide = (int16_t)fxop; ch->fxflag |= 2u; break;
+          case 0xE: ch->slide = (int16_t)(-(int)fxop); ch->fxflag |= 2u; break;
+        }
+        goto d00_readseq;
+      }
+    }
+  }
+  for (int c = 0; c < 9; c++) if (D_d00.ch[c].seqend) trackend++;
+  if (trackend == 9) { A_active = 0; A_ended = 1; }
+}
+
+// ============================================================================
 // Unified start / service / stop / OCP telemetry
 // ============================================================================
 static void adlib_step_current(void) {
@@ -1346,8 +2055,15 @@ static void adlib_step_current(void) {
     case ADLIB_HSC: hsc_step(); break;
     case ADLIB_RAD: rad_step(); break;
     case ADLIB_AMD: amd_step(); break;
-    case ADLIB_SA2: sa2_step(); break;
+    case ADLIB_SA2:
+    case ADLIB_SAT: sa2_step(); break;
     case ADLIB_LDS: lds_step(); break;
+    case ADLIB_D00: d00_step(); break;
+    case ADLIB_A2M:
+      A_wait_s48 = add_ticks_s48(1);
+      if (a2m_step()) { A_active = 0; A_ended = 1; }
+      else a2m_get_info(&A_nch, &A_order, &A_song_len, &A_pattern, &A_row, &A_speed, &A_bpm);
+      break;
     default: A_active = 0; A_ended = 1; break;
   }
 }
@@ -1422,7 +2138,9 @@ int adlib_fpga_start(const play_src_t *src, uint32_t size, int hint, play_progre
     else if (size >= 12 && memcmp(raw, "RAWADATA", 8) == 0) fmt = ADLIB_RAW;
     else if (size >= 40 && memcmp(raw, "CTMF", 4) == 0) fmt = ADLIB_CMF;
     else if (size >= 32 && memcmp(raw, "RAD by REALiTY!!", 16) == 0) fmt = ADLIB_RAD;
-    else if (size >= 1200 && memcmp(raw, "SAdT", 4) == 0) fmt = ADLIB_SA2;
+    else if (size >= 1024 && memcmp(raw, "SAdT", 4) == 0) fmt = (raw[4] <= 7) ? ADLIB_SAT : ADLIB_SA2;
+    else if (size >= 16 && memcmp(raw, "_A2module_", 10) == 0) fmt = ADLIB_A2M;
+    else if (size >= 12 && memcmp(raw, "JCH\x26\x02\x66", 6) == 0) fmt = ADLIB_D00;
     else if (size >= 1072 && (memcmp(raw + 0x426, "<o\xEFQU\xEE" "RoR", 9) == 0 ||
                               memcmp(raw + 0x426, "MaDoKaN96", 9) == 0)) fmt = ADLIB_AMD;
     else fmt = ADLIB_IMF;
@@ -1442,8 +2160,14 @@ int adlib_fpga_start(const play_src_t *src, uint32_t size, int hint, play_progre
     case ADLIB_HSC: rc = hsc_init(); break;
     case ADLIB_RAD: rc = rad_init(); break;
     case ADLIB_AMD: rc = amd_init(); break;
-    case ADLIB_SA2: rc = sa2_init(); break;
+    case ADLIB_SA2:
+    case ADLIB_SAT: rc = sa2_init(); break;
     case ADLIB_LDS: rc = lds_init(); break;
+    case ADLIB_D00: rc = d00_init(); break;
+    case ADLIB_A2M:
+      rc = a2m_init_buf(A_buf, A_len, A_title, (int)sizeof(A_title));
+      if (rc == 0) a2m_get_info(&A_nch, &A_order, &A_song_len, &A_pattern, &A_row, &A_speed, &A_bpm);
+      break;
   }
   if (rc != 0) {
     if (!A_err[0]) set_err("AdLib: bad format");
@@ -1573,6 +2297,22 @@ int adlib_fpga_finished(void) { return A_ended; }
 const char *adlib_fpga_error(void) { return A_err; }
 const char *adlib_fpga_title(void) { return A_title; }
 
+int adlib_fpga_subsong(int delta, int *cur1, int *total) {
+  if (!A_active || A_fmt != ADLIB_D00 || D_d00.nsub <= 1) return 0;
+  if (delta == 0) {
+    if (cur1) *cur1 = (int)D_d00.cursub + 1;
+    if (total) *total = (int)D_d00.nsub;
+    return 1;
+  }
+  int nxt = ((int)D_d00.cursub + delta) % (int)D_d00.nsub;
+  if (nxt < 0) nxt += (int)D_d00.nsub;
+  d00_rewind(nxt);
+  A_ended = 0;
+  if (cur1) *cur1 = (int)D_d00.cursub + 1;
+  if (total) *total = (int)D_d00.nsub;
+  return 1;
+}
+
 int adlib_fpga_position(uint32_t *cur, uint32_t *total) {
   if (!A_active) return 0;
   if (cur) *cur = A_played_s48 / ADLIB_SR;
@@ -1584,7 +2324,8 @@ void adlib_fpga_info(fmt_info_t *o) {
   o->channels = A_nch;
   o->samples = 18;
   if (A_fmt == ADLIB_HSC || A_fmt == ADLIB_RAD || A_fmt == ADLIB_AMD ||
-      A_fmt == ADLIB_SA2 || A_fmt == ADLIB_LDS) {
+      A_fmt == ADLIB_SA2 || A_fmt == ADLIB_SAT || A_fmt == ADLIB_LDS ||
+      A_fmt == ADLIB_D00 || A_fmt == ADLIB_A2M) {
     o->order = A_order;
     o->pattern = A_pattern;
     o->row = A_row;
@@ -1634,7 +2375,12 @@ int adlib_fpga_pause(int on) {
 }
 
 int adlib_fpga_inst_name(int idx1, char *dst, int cap) {
-  if (!dst || cap <= 0 || idx1 < 1 || idx1 > 32) return 0;
+  if (!dst || cap <= 0 || idx1 < 1) return 0;
+  if (A_fmt == ADLIB_A2M) {
+    int n = a2m_inst_name(idx1, dst, cap);
+    if (n > 0) return n;
+  }
+  if (idx1 > 32) return 0;
   static const char pfx[] = "OPL3 FM Patch ";
   int o = 0;
   for (int i = 0; pfx[i] && o < cap - 1; i++) dst[o++] = pfx[i];
@@ -1785,24 +2531,28 @@ int adlib_fpga_pattern_dump(fmt_pat_cell_t *dst, int max_rows, int ch_off, int m
     return rows;
   }
 
-  if (A_fmt == ADLIB_SA2) {
+  if (A_fmt == ADLIB_SA2 || A_fmt == ADLIB_SAT) {
     uint8_t pat = (uint8_t)(A_pattern & 63);
     for (int ch = 0; ch < 9; ch++) {
       if (ch < ch_off || ch >= ch_off + max_ch) continue;
-      uint16_t tr = D_sa2.track_map[pat][ch];
-      if (tr == 0) continue;
       for (int r = 0; r < rows; r++) {
-        uint32_t off = D_sa2.trk_base + (uint32_t)(tr - 1u) * 64u * 3u + (uint32_t)r * 3u;
-        if (off + 3u > A_len) break;
-        uint8_t b0 = A_buf[off], b1 = A_buf[off + 1], b2 = A_buf[off + 2];
-        uint8_t note = b0 >> 1, ins = (uint8_t)(((b0 & 1u) << 4) | (b1 >> 4)), fx = b1 & 0x0Fu;
+        uint8_t note = 0, ins = 0, fx = 0, p1 = 0, p2 = 0;
+        if (!sa2_read_cell(pat, r, ch, &note, &ins, &fx, &p1, &p2)) continue;
         fmt_pat_cell_t *o = &dst[r * max_ch + (ch - ch_off)];
-        if (note >= 1 && note <= 96) { int nn = note + 12; o->note = (uint8_t)(nn > 120 ? 120 : nn); }
+        if (note == 127u) o->note = 254;
+        else if (note >= 1 && note <= 96) { int nn = note + 12; o->note = (uint8_t)(nn > 120 ? 120 : nn); }
         if (ins) o->ins = ins;
-        if (fx) { o->eff = (char)(fx < 10 ? ('0' + fx) : ('A' + fx - 10)); o->par = b2; }
+        if (fx != 255u && (fx || p1 || p2)) {
+          o->eff = (char)(fx < 10 ? ('0' + fx) : ('A' + fx - 10));
+          o->par = (uint8_t)((p1 << 4) | p2);
+        }
       }
     }
     return rows;
+  }
+
+  if (A_fmt == ADLIB_A2M) {
+    return a2m_pattern_dump(dst, max_rows, ch_off, max_ch);
   }
 
   if (A_fmt == ADLIB_LDS) {

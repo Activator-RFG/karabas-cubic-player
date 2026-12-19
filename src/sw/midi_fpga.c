@@ -108,6 +108,15 @@ static uint32_t M_phase[MIDI_MAX_CH];
 static uint32_t M_rng = 0x13579BDFu;
 static int32_t  M_prev_noise = 0;
 
+// Miles .xmi multi-subsong state (raw file stays intact in SDRAM below M_smf_out)
+#define XMI_MAX_SUBSONGS 64
+static int            M_xmi_nsub = 0;
+static int            M_xmi_cur = 0;
+static const uint8_t *M_xmi_evnt[XMI_MAX_SUBSONGS];
+static uint32_t       M_xmi_elen[XMI_MAX_SUBSONGS];
+static uint8_t       *M_smf_out = NULL;
+static uint32_t       M_smf_cap = 0;
+
 // 64-entry signed sine table (-127..+127) for pitch-accurate MIDI analyzer waveform synthesis
 static const int8_t midi_sin64[64] = {
     0,  12,  25,  37,  49,  60,  71,  81,  90,  98, 106, 112, 117, 122, 125, 126,
@@ -318,12 +327,366 @@ static void midi_set_err(const char *s) {
   M_err[i] = 0;
 }
 
+static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | ((uint16_t)p[1] << 8)); }
 static uint16_t be16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
 static uint32_t be32(const uint8_t *p) {
   return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
 }
 static uint32_t le32(const uint8_t *p) {
   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint32_t read_vlq(const uint8_t **pp, const uint8_t *end);
+
+// ---- SMF Type-0 writer helpers (shared by DMX .mus and Miles .xmi converters) ----
+typedef struct {
+  uint8_t *buf;
+  uint32_t pos;
+  uint32_t cap;
+  int      overflow;
+} smf_wr_t;
+
+static inline void smf_put(smf_wr_t *w, uint8_t b) {
+  if (w->pos < w->cap) w->buf[w->pos++] = b;
+  else w->overflow = 1;
+}
+
+static void smf_put_be16(smf_wr_t *w, uint16_t v) {
+  smf_put(w, (uint8_t)(v >> 8));
+  smf_put(w, (uint8_t)(v & 0xFFu));
+}
+
+static void smf_put_be32(smf_wr_t *w, uint32_t v) {
+  smf_put(w, (uint8_t)(v >> 24));
+  smf_put(w, (uint8_t)(v >> 16));
+  smf_put(w, (uint8_t)(v >> 8));
+  smf_put(w, (uint8_t)(v & 0xFFu));
+}
+
+static void smf_put_vlq(smf_wr_t *w, uint32_t v) {
+  uint8_t tmp[5];
+  int n = 0;
+  tmp[n++] = (uint8_t)(v & 0x7Fu);
+  v >>= 7;
+  while (v && n < 5) {
+    tmp[n++] = (uint8_t)((v & 0x7Fu) | 0x80u);
+    v >>= 7;
+  }
+  while (n > 0) smf_put(w, tmp[--n]);
+}
+
+// ---- DMX .MUS (Doom / Heretic / Hexen / Raptor) -> SMF Type 0 @ 140 Hz ----
+static int mus_to_smf(const uint8_t *raw, uint32_t raw_len, uint8_t *out, uint32_t out_cap, uint32_t *out_len) {
+  if (raw_len < 16u || memcmp(raw, "MUS\x1a", 4) != 0) return -1;
+  uint16_t score_len   = le16(raw + 4);
+  uint16_t score_start = le16(raw + 6);
+  if (score_start >= raw_len) return -1;
+  uint32_t end = (uint32_t)score_start + (uint32_t)score_len;
+  if (score_len == 0 || end > raw_len) end = raw_len;
+
+  // DMX ch 15 = drums -> GM ch 9; DMX ch 9..14 -> GM ch 10..15
+  static const uint8_t ch_map[16] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 9
+  };
+  uint8_t ch_vol[16];
+  for (int i = 0; i < 16; i++) ch_vol[i] = 100;
+
+  smf_wr_t w = { out, 0, out_cap, 0 };
+  // MThd: Type 0, 1 track, division = 70 ticks/qn; with 500000 us/qn = 140 Hz exact!
+  smf_put(&w, 'M'); smf_put(&w, 'T'); smf_put(&w, 'h'); smf_put(&w, 'd');
+  smf_put_be32(&w, 6u);
+  smf_put_be16(&w, 0u);
+  smf_put_be16(&w, 1u);
+  smf_put_be16(&w, 70u);
+  smf_put(&w, 'M'); smf_put(&w, 'T'); smf_put(&w, 'r'); smf_put(&w, 'k');
+  uint32_t trk_len_pos = w.pos;
+  smf_put_be32(&w, 0u);
+  uint32_t trk_start = w.pos;
+
+  // Tempo 500,000 us/qn -> 70 / 0.5s = 140 ticks/sec
+  smf_put(&w, 0x00u); smf_put(&w, 0xFFu); smf_put(&w, 0x51u); smf_put(&w, 0x03u);
+  smf_put(&w, 0x07u); smf_put(&w, 0xA1u); smf_put(&w, 0x20u);
+
+  uint32_t pos = score_start;
+  uint32_t pending_dt = 0;
+
+  while (pos < end && !w.overflow) {
+    uint8_t desc = raw[pos++];
+    int last = (desc >> 7) & 1;
+    int ev   = (desc >> 4) & 7;
+    uint8_t mc = ch_map[desc & 15u];
+
+    if (ev == 0) { // Release note
+      if (pos >= end) break;
+      uint8_t note = raw[pos++] & 0x7Fu;
+      smf_put_vlq(&w, pending_dt); pending_dt = 0;
+      smf_put(&w, (uint8_t)(0x80u | mc));
+      smf_put(&w, note);
+      smf_put(&w, 64u);
+    } else if (ev == 1) { // Play note
+      if (pos >= end) break;
+      uint8_t nb = raw[pos++];
+      uint8_t note = nb & 0x7Fu;
+      if (nb & 0x80u) {
+        if (pos >= end) break;
+        ch_vol[mc] = raw[pos++] & 0x7Fu;
+      }
+      smf_put_vlq(&w, pending_dt); pending_dt = 0;
+      smf_put(&w, (uint8_t)(0x90u | mc));
+      smf_put(&w, note);
+      smf_put(&w, ch_vol[mc]);
+    } else if (ev == 2) { // Pitch wheel (0..255, 128=center -> 14-bit v<<6)
+      if (pos >= end) break;
+      uint16_t pb = (uint16_t)raw[pos++] << 6;
+      smf_put_vlq(&w, pending_dt); pending_dt = 0;
+      smf_put(&w, (uint8_t)(0xE0u | mc));
+      smf_put(&w, (uint8_t)(pb & 0x7Fu));
+      smf_put(&w, (uint8_t)((pb >> 7) & 0x7Fu));
+    } else if (ev == 3) { // System event
+      if (pos >= end) break;
+      uint8_t sys = raw[pos++] & 0x7Fu;
+      uint8_t cc = 0xFFu;
+      if (sys == 10u) cc = 120u;
+      else if (sys == 11u) cc = 123u;
+      else if (sys == 12u) cc = 126u;
+      else if (sys == 13u) cc = 127u;
+      else if (sys == 14u) cc = 121u;
+      if (cc != 0xFFu) {
+        smf_put_vlq(&w, pending_dt); pending_dt = 0;
+        smf_put(&w, (uint8_t)(0xB0u | mc));
+        smf_put(&w, cc);
+        smf_put(&w, 0u);
+      }
+    } else if (ev == 4) { // Controller / Program Change
+      if (pos + 2u > end) break;
+      uint8_t ctl = raw[pos++] & 0x7Fu;
+      uint8_t val = raw[pos++] & 0x7Fu;
+      if (ctl == 0u) {
+        smf_put_vlq(&w, pending_dt); pending_dt = 0;
+        smf_put(&w, (uint8_t)(0xC0u | mc));
+        smf_put(&w, val);
+      } else {
+        static const uint8_t ctl_map[10] = { 0, 0, 1, 7, 10, 11, 91, 93, 64, 67 };
+        if (ctl < 10u) {
+          smf_put_vlq(&w, pending_dt); pending_dt = 0;
+          smf_put(&w, (uint8_t)(0xB0u | mc));
+          smf_put(&w, ctl_map[ctl]);
+          smf_put(&w, val);
+        }
+      }
+    } else if (ev == 5) { // End of measure
+      // no payload
+    } else if (ev == 6) { // Finish
+      break;
+    } else { // ev == 7: unused (1 byte)
+      if (pos < end) pos++;
+    }
+
+    if (last) {
+      uint32_t dt = 0;
+      for (int k = 0; k < 4 && pos < end; k++) {
+        uint8_t b = raw[pos++];
+        dt = (dt << 7) | (b & 0x7Fu);
+        if (!(b & 0x80u)) break;
+      }
+      pending_dt += dt;
+    }
+  }
+
+  smf_put_vlq(&w, pending_dt);
+  smf_put(&w, 0xFFu); smf_put(&w, 0x2Fu); smf_put(&w, 0x00u);
+  if (w.overflow) return -1;
+
+  uint32_t trk_len = w.pos - trk_start;
+  out[trk_len_pos + 0] = (uint8_t)(trk_len >> 24);
+  out[trk_len_pos + 1] = (uint8_t)(trk_len >> 16);
+  out[trk_len_pos + 2] = (uint8_t)(trk_len >> 8);
+  out[trk_len_pos + 3] = (uint8_t)(trk_len & 0xFFu);
+  *out_len = w.pos;
+  return 0;
+}
+
+// ---- Miles Sound System .XMI (IFF FORM/CAT XDIR/XMID -> EVNT) -> SMF Type 0 @ 120 Hz ----
+static void xmi_scan_chunks(const uint8_t *p, uint32_t len, int depth) {
+  if (depth > 8) return;
+  uint32_t off = 0;
+  while (off + 8u <= len && M_xmi_nsub < XMI_MAX_SUBSONGS) {
+    const uint8_t *tag = p + off;
+    uint32_t clen = be32(tag + 4);
+    uint32_t avail = len - (off + 8u);
+    if (clen > avail) clen = avail;
+    if (memcmp(tag, "FORM", 4) == 0 || memcmp(tag, "CAT ", 4) == 0 || memcmp(tag, "LIST", 4) == 0) {
+      if (clen >= 4u) xmi_scan_chunks(tag + 12, clen - 4u, depth + 1);
+    } else if (memcmp(tag, "EVNT", 4) == 0) {
+      M_xmi_evnt[M_xmi_nsub] = tag + 8;
+      M_xmi_elen[M_xmi_nsub] = clen;
+      M_xmi_nsub++;
+    }
+    uint32_t step = 8u + clen;
+    if ((clen & 1u) && off + step < len) {
+      // Standard IFF pads odd chunks with 1 zero byte (some XMI omit pad, check tag!)
+      uint8_t nxt = p[off + step];
+      if (nxt == 0u || nxt < 0x20u) step++;
+    }
+    if (step == 0) break;
+    off += step;
+  }
+}
+
+typedef struct {
+  uint32_t off_tick;
+  uint8_t  ch;
+  uint8_t  note;
+} xmi_noff_t;
+
+static void xmi_flush_noteoffs(smf_wr_t *w, xmi_noff_t *q, int *qn, uint32_t up_to, uint32_t *emit_tick) {
+  while (*qn > 0 && !w->overflow) {
+    int best = -1;
+    uint32_t bt = 0xFFFFFFFFu;
+    for (int i = 0; i < *qn; i++) {
+      if (q[i].off_tick <= up_to && q[i].off_tick < bt) {
+        bt = q[i].off_tick;
+        best = i;
+      }
+    }
+    if (best < 0) break;
+    uint32_t dt = (bt > *emit_tick) ? (bt - *emit_tick) : 0u;
+    *emit_tick = bt;
+    smf_put_vlq(w, dt);
+    smf_put(w, (uint8_t)(0x80u | (q[best].ch & 0x0Fu)));
+    smf_put(w, q[best].note & 0x7Fu);
+    smf_put(w, 0u);
+    q[best] = q[--(*qn)];
+  }
+}
+
+static int xmi_to_smf(const uint8_t *evnt, uint32_t elen, uint8_t *out, uint32_t out_cap, uint32_t *out_len) {
+  if (!evnt || elen == 0) return -1;
+  smf_wr_t w = { out, 0, out_cap, 0 };
+  // MThd: Type 0, 1 track, division = 60 ticks/qn; with 500000 us/qn = 120 Hz exact (Miles standard)
+  smf_put(&w, 'M'); smf_put(&w, 'T'); smf_put(&w, 'h'); smf_put(&w, 'd');
+  smf_put_be32(&w, 6u);
+  smf_put_be16(&w, 0u);
+  smf_put_be16(&w, 1u);
+  smf_put_be16(&w, 60u);
+  smf_put(&w, 'M'); smf_put(&w, 'T'); smf_put(&w, 'r'); smf_put(&w, 'k');
+  uint32_t trk_len_pos = w.pos;
+  smf_put_be32(&w, 0u);
+  uint32_t trk_start = w.pos;
+
+  // Fixed 120 Hz tempo (500,000 us/qn)
+  smf_put(&w, 0x00u); smf_put(&w, 0xFFu); smf_put(&w, 0x51u); smf_put(&w, 0x03u);
+  smf_put(&w, 0x07u); smf_put(&w, 0xA1u); smf_put(&w, 0x20u);
+
+  xmi_noff_t q[256];
+  int qn = 0;
+  const uint8_t *p = evnt;
+  const uint8_t *end = evnt + elen;
+  uint32_t cur_tick = 0;
+  uint32_t emit_tick = 0;
+
+  while (p < end && !w.overflow) {
+    // In XMI EVNT, bytes < 0x80 are additive delay intervals
+    if (*p < 0x80u) {
+      uint32_t d = 0;
+      while (p < end && *p < 0x80u) {
+        uint8_t b = *p++;
+        d += b;
+        if (b < 0x7Fu) break;
+      }
+      cur_tick += d;
+      continue;
+    }
+
+    uint8_t st = *p++;
+    if (st == 0xFFu) {
+      if (p >= end) break;
+      uint8_t meta = *p++;
+      uint32_t mlen = read_vlq(&p, end);
+      if (p + mlen > end) break;
+      if (meta == 0x2Fu) break; // End of Track
+      // Ignore Meta Tempo (0x51): Miles XMI always runs at fixed 120 Hz!
+      if (meta == 0x03u && mlen > 0 && mlen < 64u) {
+        xmi_flush_noteoffs(&w, q, &qn, cur_tick, &emit_tick);
+        smf_put_vlq(&w, cur_tick > emit_tick ? cur_tick - emit_tick : 0u);
+        emit_tick = cur_tick;
+        smf_put(&w, 0xFFu); smf_put(&w, 0x03u); smf_put_vlq(&w, mlen);
+        for (uint32_t k = 0; k < mlen; k++) smf_put(&w, p[k]);
+      }
+      p += mlen;
+    } else if (st == 0xF0u || st == 0xF7u) {
+      uint32_t slen = read_vlq(&p, end);
+      if (p + slen > end) break;
+      p += slen;
+    } else {
+      uint8_t hi = st & 0xF0u;
+      uint8_t ch = st & 0x0Fu;
+      if (hi == 0x90u) {
+        if (p + 2u > end) break;
+        uint8_t note = *p++ & 0x7Fu;
+        uint8_t vel  = *p++ & 0x7Fu;
+        uint32_t dur = read_vlq(&p, end);
+        xmi_flush_noteoffs(&w, q, &qn, cur_tick, &emit_tick);
+        smf_put_vlq(&w, cur_tick > emit_tick ? cur_tick - emit_tick : 0u);
+        emit_tick = cur_tick;
+        smf_put(&w, st); smf_put(&w, note); smf_put(&w, vel);
+        if (vel > 0u) {
+          uint32_t ot = cur_tick + (dur ? dur : 1u);
+          // Replace existing pending Note-Off for same ch+note if any
+          int slot = -1;
+          for (int i = 0; i < qn; i++) {
+            if (q[i].ch == ch && q[i].note == note) { slot = i; break; }
+          }
+          if (slot >= 0) {
+            q[slot].off_tick = ot;
+          } else {
+            if (qn >= 256) {
+              // Evict earliest Note-Off immediately
+              int eidx = 0;
+              for (int i = 1; i < qn; i++) if (q[i].off_tick < q[eidx].off_tick) eidx = i;
+              smf_put_vlq(&w, 0u);
+              smf_put(&w, (uint8_t)(0x80u | q[eidx].ch));
+              smf_put(&w, q[eidx].note); smf_put(&w, 0u);
+              q[eidx] = q[--qn];
+            }
+            q[qn].off_tick = ot; q[qn].ch = ch; q[qn].note = note; qn++;
+          }
+        }
+      } else if (hi == 0xC0u || hi == 0xD0u) {
+        if (p >= end) break;
+        uint8_t d0 = *p++ & 0x7Fu;
+        xmi_flush_noteoffs(&w, q, &qn, cur_tick, &emit_tick);
+        smf_put_vlq(&w, cur_tick > emit_tick ? cur_tick - emit_tick : 0u);
+        emit_tick = cur_tick;
+        smf_put(&w, st); smf_put(&w, d0);
+      } else if (hi == 0x80u || hi == 0xA0u || hi == 0xB0u || hi == 0xE0u) {
+        if (p + 2u > end) break;
+        uint8_t d0 = *p++ & 0x7Fu;
+        uint8_t d1 = *p++ & 0x7Fu;
+        // Skip Miles AIL internal controllers (110..119: loop/lock/protect/callback)
+        if (hi == 0xB0u && d0 >= 110u && d0 <= 119u) continue;
+        xmi_flush_noteoffs(&w, q, &qn, cur_tick, &emit_tick);
+        smf_put_vlq(&w, cur_tick > emit_tick ? cur_tick - emit_tick : 0u);
+        emit_tick = cur_tick;
+        smf_put(&w, st); smf_put(&w, d0); smf_put(&w, d1);
+      }
+    }
+  }
+
+  // Drain all remaining active Note-Offs cleanly
+  xmi_flush_noteoffs(&w, q, &qn, 0xFFFFFFFEu, &emit_tick);
+  uint32_t tail_dt = (cur_tick > emit_tick) ? (cur_tick - emit_tick) : 0u;
+  smf_put_vlq(&w, tail_dt);
+  smf_put(&w, 0xFFu); smf_put(&w, 0x2Fu); smf_put(&w, 0x00u);
+  if (w.overflow) return -1;
+
+  uint32_t trk_len = w.pos - trk_start;
+  out[trk_len_pos + 0] = (uint8_t)(trk_len >> 24);
+  out[trk_len_pos + 1] = (uint8_t)(trk_len >> 16);
+  out[trk_len_pos + 2] = (uint8_t)(trk_len >> 8);
+  out[trk_len_pos + 3] = (uint8_t)(trk_len & 0xFFu);
+  *out_len = w.pos;
+  return 0;
 }
 
 static uint32_t read_vlq(const uint8_t **pp, const uint8_t *end) {
@@ -540,59 +903,17 @@ void midi_fpga_stop(void) {
   M_paused = 0;
   M_ntrk = 0;
   M_tail_ms = 0;
+  M_xmi_nsub = 0;
+  M_xmi_cur = 0;
+  M_smf_out = NULL;
+  M_smf_cap = 0;
   midi_reset_channels();
   memset(M_phase, 0, sizeof(M_phase));
   midi_clear_an_buf();
 }
 
-int midi_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progress) {
-  midi_fpga_stop();
-  if (!src || size < 14) { midi_set_err("MIDI: file too small"); return -1; }
-  if (size > MIDI_FILE_MAX) { midi_set_err("MIDI: over 2 MB"); return -1; }
-
-  const uint8_t *buf = NULL;
-  if (src->f) {
-    uint32_t t0 = R_US;
-    while (!(R_SDRAM & 1)) {
-      if ((uint32_t)(R_US - t0) > 200000u) { midi_set_err("MIDI: SDRAM not ready"); return -1; }
-    }
-    uint8_t *dst = (uint8_t *)SDRAM_BASE;
-    uint32_t off = 0;
-    while (off < size) {
-      uint32_t n = size - off;
-      if (n > 4096) n = 4096;
-      UINT got = 0;
-      if (src_read((play_src_t *)src, off, dst + off, n, &got) != 0 || got == 0) {
-        midi_set_err("MIDI: read error");
-        return -1;
-      }
-      off += got;
-      if (progress && ((off >> 15) != ((off - got) >> 15) || off == size)) progress(off, size);
-    }
-    buf = dst;
-  } else {
-    buf = src->mem;
-  }
-
-  // Unwrap RIFF .RMI container if present
-  const uint8_t *p = buf;
-  uint32_t rem = size;
-  if (rem >= 20 && memcmp(p, "RIFF", 4) == 0 && memcmp(p + 8, "RMID", 4) == 0) {
-    uint32_t pos = 12;
-    int found = 0;
-    while (pos + 8 <= rem) {
-      uint32_t clen = le32(p + pos + 4);
-      if (memcmp(p + pos, "data", 4) == 0 && pos + 8 + clen <= rem) {
-        p = p + pos + 8;
-        rem = clen;
-        found = 1;
-        break;
-      }
-      pos += 8 + ((clen + 1u) & ~1u);
-    }
-    if (!found) { midi_set_err("RMI: no data chunk"); return -1; }
-  }
-
+static int midi_start_smf_buf(const uint8_t *p, uint32_t rem, uint32_t orig_size,
+                              play_progress_t progress, int is_subsong_switch) {
   if (rem < 14 || memcmp(p, "MThd", 4) != 0) {
     midi_set_err("MIDI: bad MThd header");
     return -1;
@@ -631,7 +952,7 @@ int midi_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progre
   if (M_ntrk == 0) { midi_set_err("MIDI: no tracks"); return -1; }
 
   M_title[0] = 0;
-  M_file_size = size;
+  M_file_size = orig_size;
   M_tempo_us = 500000u;
   M_cur_tick = 0;
   M_elapsed_ms = 0;
@@ -643,15 +964,25 @@ int midi_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progre
   midi_clear_an_buf();
   midi_prescan();
 
-  M_sf2_active = 0;
-  if (M_sf2_pref && sf2_has_path()) {
-    if (sf2_ensure_loaded(progress) == 0) {
-      M_sf2_active = 1;
+  if (is_subsong_switch) {
+    if (M_sf2_active) {
+      sf2_hw_stop();
       sf2_hw_start(M_vol);
+    } else {
+      sam_all_notes_off();
+      sam_gm_reset();
     }
-  }
-  if (!M_sf2_active) {
-    sam_gm_reset();
+  } else {
+    M_sf2_active = 0;
+    if (M_sf2_pref && sf2_has_path()) {
+      if (sf2_ensure_loaded(progress) == 0) {
+        M_sf2_active = 1;
+        sf2_hw_start(M_vol);
+      }
+    }
+    if (!M_sf2_active) {
+      sam_gm_reset();
+    }
   }
 
   // Dispatch tick 0 setup events (tempo, program changes, pan, volume) immediately
@@ -674,6 +1005,109 @@ int midi_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progre
   M_paused = 0;
   M_err[0] = 0;
   return 0;
+}
+
+int midi_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progress) {
+  midi_fpga_stop();
+  if (!src || size < 14) { midi_set_err("MIDI: file too small"); return -1; }
+  if (size > MIDI_FILE_MAX) { midi_set_err("MIDI: over 2 MB"); return -1; }
+
+  const uint8_t *buf = NULL;
+  if (src->f) {
+    uint32_t t0 = R_US;
+    while (!(R_SDRAM & 1)) {
+      if ((uint32_t)(R_US - t0) > 200000u) { midi_set_err("MIDI: SDRAM not ready"); return -1; }
+    }
+    uint8_t *dst = (uint8_t *)SDRAM_BASE;
+    uint32_t off = 0;
+    while (off < size) {
+      uint32_t n = size - off;
+      if (n > 4096) n = 4096;
+      UINT got = 0;
+      if (src_read((play_src_t *)src, off, dst + off, n, &got) != 0 || got == 0) {
+        midi_set_err("MIDI: read error");
+        return -1;
+      }
+      off += got;
+      if (progress && ((off >> 15) != ((off - got) >> 15) || off == size)) progress(off, size);
+    }
+    buf = dst;
+  } else {
+    buf = src->mem;
+  }
+
+  // Scratch SMF output buffer inside the 2 MB MIDI SDRAM window (always below SF2_SDRAM_BASE!)
+  uint32_t scratch_off = (size <= 0x00080000u) ? 0x00080000u : ((size + 4095u) & ~4095u);
+  uint8_t *smf_out = (scratch_off < MIDI_FILE_MAX) ? (uint8_t *)(SDRAM_BASE + scratch_off) : NULL;
+  uint32_t smf_cap = (scratch_off < MIDI_FILE_MAX) ? (MIDI_FILE_MAX - scratch_off) : 0u;
+
+  const uint8_t *p = buf;
+  uint32_t rem = size;
+
+  if (rem >= 16u && memcmp(p, "MUS\x1a", 4) == 0) {
+    // DMX .MUS (Doom / Heretic / Hexen)
+    if (!smf_out || smf_cap < 65536u) { midi_set_err("MUS: file too large"); return -1; }
+    uint32_t out_len = 0;
+    if (mus_to_smf(p, rem, smf_out, smf_cap, &out_len) != 0) {
+      midi_set_err("MUS: convert error");
+      return -1;
+    }
+    p = smf_out;
+    rem = out_len;
+  } else if (rem >= 12u &&
+             (memcmp(p, "FORM", 4) == 0 || memcmp(p, "CAT ", 4) == 0) &&
+             (memcmp(p + 8, "XDIR", 4) == 0 || memcmp(p + 8, "XMID", 4) == 0)) {
+    // Miles Sound System .XMI (supports multiple EVNT subsongs!)
+    if (!smf_out || smf_cap < 65536u) { midi_set_err("XMI: file too large"); return -1; }
+    M_xmi_nsub = 0;
+    M_xmi_cur = 0;
+    xmi_scan_chunks(p, rem, 0);
+    if (M_xmi_nsub <= 0) { midi_set_err("XMI: no EVNT chunk"); return -1; }
+    M_smf_out = smf_out;
+    M_smf_cap = smf_cap;
+    uint32_t out_len = 0;
+    if (xmi_to_smf(M_xmi_evnt[0], M_xmi_elen[0], smf_out, smf_cap, &out_len) != 0) {
+      midi_set_err("XMI: convert error");
+      return -1;
+    }
+    p = smf_out;
+    rem = out_len;
+  } else if (rem >= 20u && memcmp(p, "RIFF", 4) == 0 && memcmp(p + 8, "RMID", 4) == 0) {
+    // Unwrap RIFF .RMI container
+    uint32_t pos = 12;
+    int found = 0;
+    while (pos + 8 <= rem) {
+      uint32_t clen = le32(p + pos + 4);
+      if (memcmp(p + pos, "data", 4) == 0 && pos + 8 + clen <= rem) {
+        p = p + pos + 8;
+        rem = clen;
+        found = 1;
+        break;
+      }
+      pos += 8 + ((clen + 1u) & ~1u);
+    }
+    if (!found) { midi_set_err("RMI: no data chunk"); return -1; }
+  }
+
+  return midi_start_smf_buf(p, rem, size, progress, 0);
+}
+
+int midi_fpga_subsong(int delta, int *cur1, int *total) {
+  if (!M_active || M_xmi_nsub <= 1 || !M_smf_out) return 0;
+  if (delta == 0) {
+    if (cur1) *cur1 = M_xmi_cur + 1;
+    if (total) *total = M_xmi_nsub;
+    return 1;
+  }
+  int nxt = (M_xmi_cur + delta) % M_xmi_nsub;
+  if (nxt < 0) nxt += M_xmi_nsub;
+  uint32_t out_len = 0;
+  if (xmi_to_smf(M_xmi_evnt[nxt], M_xmi_elen[nxt], M_smf_out, M_smf_cap, &out_len) != 0) return 0;
+  M_xmi_cur = nxt;
+  if (midi_start_smf_buf(M_smf_out, out_len, M_file_size, NULL, 1) != 0) return 0;
+  if (cur1) *cur1 = M_xmi_cur + 1;
+  if (total) *total = M_xmi_nsub;
+  return 1;
 }
 
 void midi_fpga_service(void) {

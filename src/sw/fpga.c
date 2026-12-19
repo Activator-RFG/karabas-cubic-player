@@ -13,10 +13,16 @@
 #include "adlib_fpga.h"
 #include "flac_fpga.h"
 #include "ogg_fpga.h"
+#include "cop_fpga.h"
+#include "tfm_fpga.h"
+#include "fur_fpga.h"
+#include "ay_emul_fpga.h"
+#include "zx_dac_fpga.h"
+#include "con_fpga.h"
 
 // The active player. Only one of MOD/XM is started at a time (the player stops the previous one).
 int fpga_active(void) {
-  return fpga_mod_active() || fpga_xm_active() || pt3_active() || it_fpga_active() || s3m_fpga_active() || stm_fpga_active() || sid_fpga_active() || mp3_active() || xmp_fpga_active() || midi_fpga_active() || wav_fpga_active() || ym_fpga_active() || vgm_fpga_active() || adlib_fpga_active() || flac_fpga_active() || ogg_fpga_active();
+  return fpga_mod_active() || fpga_xm_active() || pt3_active() || it_fpga_active() || s3m_fpga_active() || stm_fpga_active() || sid_fpga_active() || mp3_active() || xmp_fpga_active() || midi_fpga_active() || wav_fpga_active() || ym_fpga_active() || vgm_fpga_active() || adlib_fpga_active() || flac_fpga_active() || ogg_fpga_active() || cop_fpga_active() || tfm_fpga_active() || fur_fpga_active() || ay_emul_active() || zx_dac_active() || con_active();
 }
 
 /* The song played its order list once: the player moves on (the engine may keep
@@ -24,7 +30,7 @@ int fpga_active(void) {
 int fpga_completed(void) { return fpga_xm_completed(); }
 
 int fpga_finished(void) {
-  return fpga_xm_finished() || fpga_mod_finished() || pt3_finished() || it_fpga_finished() || s3m_fpga_finished() || stm_fpga_finished() || sid_fpga_finished() || mp3_finished() || xmp_fpga_finished() || midi_fpga_finished() || wav_fpga_finished() || ym_fpga_finished() || vgm_fpga_finished() || adlib_fpga_finished() || flac_fpga_finished() || ogg_fpga_finished();
+  return fpga_xm_finished() || fpga_mod_finished() || pt3_finished() || it_fpga_finished() || s3m_fpga_finished() || stm_fpga_finished() || sid_fpga_finished() || mp3_finished() || xmp_fpga_finished() || midi_fpga_finished() || wav_fpga_finished() || ym_fpga_finished() || vgm_fpga_finished() || adlib_fpga_finished() || flac_fpga_finished() || ogg_fpga_finished() || cop_fpga_finished() || tfm_fpga_finished() || fur_fpga_finished() || ay_emul_finished() || zx_dac_finished() || con_finished();
 }
 
 void fpga_service(void) {
@@ -44,6 +50,12 @@ void fpga_service(void) {
   else if (adlib_fpga_active()) adlib_fpga_service();
   else if (flac_fpga_active()) flac_fpga_service();
   else if (ogg_fpga_active()) ogg_fpga_service();
+  else if (cop_fpga_active()) cop_fpga_service();
+  else if (tfm_fpga_active()) tfm_fpga_service();
+  else if (fur_fpga_active()) fur_fpga_service();
+  else if (ay_emul_active()) ay_emul_service();
+  else if (zx_dac_active()) zx_dac_service();
+  else if (con_active()) con_service();
 }
 
 void fpga_stop(void) {
@@ -63,6 +75,12 @@ void fpga_stop(void) {
   adlib_fpga_stop();
   flac_fpga_stop();
   ogg_fpga_stop();
+  cop_fpga_stop();
+  tfm_fpga_stop();
+  fur_fpga_stop();
+  ay_emul_stop();
+  zx_dac_stop();
+  con_stop();
 }
 
 const char *fpga_error(void) {
@@ -82,6 +100,12 @@ const char *fpga_error(void) {
   if (adlib_fpga_active()) return adlib_fpga_error();
   if (flac_fpga_active()) return flac_fpga_error();
   if (ogg_fpga_active()) return ogg_fpga_error();
+  if (cop_fpga_active()) return cop_fpga_error();
+  if (tfm_fpga_active()) return tfm_fpga_error();
+  if (fur_fpga_active()) return fur_fpga_error();
+  if (ay_emul_active()) return ay_emul_error();
+  if (zx_dac_active()) return zx_dac_error();
+  if (con_active()) return con_error();
   return "";
 }
 
@@ -104,6 +128,12 @@ const char *fpga_title(void) {
   if (adlib_fpga_active()) return adlib_fpga_title();
   if (flac_fpga_active()) return flac_fpga_title();
   if (ogg_fpga_active()) return ogg_fpga_title();
+  if (cop_fpga_active()) return cop_fpga_title();
+  if (tfm_fpga_active()) return tfm_fpga_title();
+  if (fur_fpga_active()) return fur_fpga_title();
+  if (ay_emul_active()) return ay_emul_title();
+  if (zx_dac_active()) return zx_dac_title();
+  if (con_active()) return con_title();
   return "";
 }
 
@@ -124,6 +154,12 @@ int fpga_position(uint32_t *cur, uint32_t *total) {
   if (adlib_fpga_active()) return adlib_fpga_position(cur, total);
   if (flac_fpga_active()) return flac_fpga_position(cur, total);
   if (ogg_fpga_active()) return ogg_fpga_position(cur, total);
+  if (cop_fpga_active()) return cop_fpga_position(cur, total);
+  if (tfm_fpga_active()) return tfm_fpga_position(cur, total);
+  if (fur_fpga_active()) return fur_fpga_position(cur, total);
+  if (ay_emul_active()) return ay_emul_position(cur, total);
+  if (zx_dac_active()) return zx_dac_position(cur, total);
+  if (con_active()) return con_position(cur, total);
   return 0;
 }
 
@@ -144,6 +180,12 @@ void fpga_info(fmt_info_t *o) {
   else if (adlib_fpga_active()) adlib_fpga_info(o);
   else if (flac_fpga_active()) flac_fpga_info(o);
   else if (ogg_fpga_active()) ogg_fpga_info(o);
+  else if (cop_fpga_active()) cop_fpga_info(o);
+  else if (tfm_fpga_active()) tfm_fpga_info(o);
+  else if (fur_fpga_active()) fur_fpga_info(o);
+  else if (ay_emul_active()) ay_emul_info(o);
+  else if (zx_dac_active()) zx_dac_info(o);
+  else if (con_active()) con_info(o);
 }
 
 void fpga_audio(fmt_audio_t *o) {
@@ -163,6 +205,12 @@ void fpga_audio(fmt_audio_t *o) {
   else if (adlib_fpga_active()) adlib_fpga_audio(o);
   else if (flac_fpga_active()) flac_fpga_audio(o);
   else if (ogg_fpga_active()) ogg_fpga_audio(o);
+  else if (cop_fpga_active()) cop_fpga_audio(o);
+  else if (tfm_fpga_active()) tfm_fpga_audio(o);
+  else if (fur_fpga_active()) fur_fpga_audio(o);
+  else if (ay_emul_active()) ay_emul_audio(o);
+  else if (zx_dac_active()) zx_dac_audio(o);
+  else if (con_active()) con_audio(o);
 }
 
 int fpga_get_volume(void) {
@@ -182,6 +230,12 @@ int fpga_get_volume(void) {
   if (adlib_fpga_active()) return adlib_fpga_get_volume();
   if (flac_fpga_active()) return flac_fpga_get_volume();
   if (ogg_fpga_active()) return ogg_fpga_get_volume();
+  if (cop_fpga_active()) return cop_fpga_get_volume();
+  if (tfm_fpga_active()) return tfm_fpga_get_volume();
+  if (fur_fpga_active()) return fur_fpga_get_volume();
+  if (ay_emul_active()) return ay_emul_volume();
+  if (zx_dac_active()) return zx_dac_volume();
+  if (con_active()) return con_volume();
   return 64;
 }
 
@@ -202,6 +256,12 @@ int fpga_set_volume(int v) {
   if (adlib_fpga_active()) return adlib_fpga_set_volume(v);
   if (flac_fpga_active()) return flac_fpga_set_volume(v);
   if (ogg_fpga_active()) return ogg_fpga_set_volume(v);
+  if (cop_fpga_active()) return cop_fpga_set_volume(v);
+  if (tfm_fpga_active()) return tfm_fpga_set_volume(v);
+  if (fur_fpga_active()) return fur_fpga_set_volume(v);
+  if (ay_emul_active()) return ay_emul_set_volume(v);
+  if (zx_dac_active()) return zx_dac_set_volume(v);
+  if (con_active()) return con_set_volume(v);
   return v;
 }
 
@@ -229,6 +289,12 @@ int fpga_pause(int on) {
   if (adlib_fpga_active()) return adlib_fpga_pause(on);
   if (flac_fpga_active()) return flac_fpga_pause(on);
   if (ogg_fpga_active()) return ogg_fpga_pause(on);
+  if (cop_fpga_active()) return cop_fpga_pause(on);
+  if (tfm_fpga_active()) return tfm_fpga_pause(on);
+  if (fur_fpga_active()) return fur_fpga_pause(on);
+  if (ay_emul_active()) return ay_emul_pause(on);
+  if (zx_dac_active()) return zx_dac_pause(on);
+  if (con_active()) return con_pause(on);
   return 0;
 }
 
@@ -251,6 +317,10 @@ int fpga_pattern_dump(fmt_pat_cell_t *dst, int max_rows, int ch_off, int max_ch)
   if (xmp_fpga_active()) return xmp_fpga_pattern_dump(dst, max_rows, ch_off, max_ch);
   if (midi_fpga_active()) return midi_fpga_pattern_dump(dst, max_rows, ch_off, max_ch);
   if (adlib_fpga_active()) return adlib_fpga_pattern_dump(dst, max_rows, ch_off, max_ch);
+  if (cop_fpga_active()) return cop_fpga_pattern_dump(dst, max_rows, ch_off, max_ch);
+  if (tfm_fpga_active()) return tfm_fpga_pattern_dump(dst, max_rows, ch_off, max_ch);
+  if (fur_fpga_active()) return fur_fpga_pattern_dump(dst, max_rows, ch_off, max_ch);
+  if (zx_dac_active())   return zx_dac_pattern_dump(dst, max_rows, ch_off, max_ch);
   return 0;
 }
 
@@ -267,6 +337,10 @@ int fpga_inst_name(int idx1, char *dst, int cap) {
   if (ym_fpga_active())   return ym_fpga_inst_name(idx1, dst, cap);
   if (vgm_fpga_active())  return vgm_fpga_inst_name(idx1, dst, cap);
   if (adlib_fpga_active()) return adlib_fpga_inst_name(idx1, dst, cap);
+  if (cop_fpga_active())   return cop_fpga_inst_name(idx1, dst, cap);
+  if (tfm_fpga_active())   return tfm_fpga_inst_name(idx1, dst, cap);
+  if (fur_fpga_active())   return fur_fpga_inst_name(idx1, dst, cap);
+  if (con_active())        return con_inst_name(idx1, dst, cap);
   return 0;
 }
 
@@ -285,6 +359,10 @@ int fpga_chan_state(fmt_chan_state_t *out, int max_ch) {
   if (mp3_active())       return mp3_chan_state(out, max_ch);
   if (flac_fpga_active()) return flac_fpga_chan_state(out, max_ch);
   if (ogg_fpga_active()) return ogg_fpga_chan_state(out, max_ch);
+  if (cop_fpga_active()) return cop_fpga_chan_state(out, max_ch);
+  if (tfm_fpga_active()) return tfm_fpga_chan_state(out, max_ch);
+  if (fur_fpga_active()) return fur_fpga_chan_state(out, max_ch);
+  if (con_active())      return con_chan_state(out, max_ch);
   return 0;
 }
 
@@ -303,6 +381,12 @@ int fpga_chan_scope(int ch, int16_t *dst, int n) {
   if (mp3_active())       return mp3_chan_scope(ch, dst, n);
   if (flac_fpga_active()) return flac_fpga_chan_scope(ch, dst, n);
   if (ogg_fpga_active()) return ogg_fpga_chan_scope(ch, dst, n);
+  if (cop_fpga_active()) return cop_fpga_chan_scope(ch, dst, n);
+  if (tfm_fpga_active()) return tfm_fpga_chan_scope(ch, dst, n);
+  if (fur_fpga_active()) return fur_fpga_chan_scope(ch, dst, n);
+  if (ay_emul_active())  return ay_emul_chan_scope(ch, dst, n);
+  if (zx_dac_active())   return zx_dac_chan_scope(ch, dst, n);
+  if (con_active())      return con_chan_scope(ch, dst, n);
   return 0;
 }
 
@@ -311,6 +395,16 @@ int fpga_tracker_mixer_kind(void) {
   if (s3m_fpga_active()) return s3m_fpga_hw_active() ? 2 : 1;
   if (it_fpga_active())  return it_fpga_hw_active()  ? 2 : 1;
   if (xmp_fpga_active()) return xmp_fpga_hw_active() ? 2 : 1;
+  return 0;
+}
+
+__attribute__((noinline))
+int fpga_subsong(int delta, int *cur1, int *total) {
+  if (con_active())        return con_subsong(delta, cur1, total);
+  if (sid_fpga_active())   return sid_fpga_subsong(delta, cur1, total);
+  if (ay_emul_active())    return ay_emul_subsong(delta, cur1, total);
+  if (midi_fpga_active())  return midi_fpga_subsong(delta, cur1, total);
+  if (adlib_fpga_active()) return adlib_fpga_subsong(delta, cur1, total);
   return 0;
 }
 

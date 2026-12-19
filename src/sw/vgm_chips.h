@@ -51,6 +51,7 @@ typedef struct {
   uint32_t einc_ph;
   int8_t   evol, einc, ehold, eshape;
   uint8_t  vu[3];
+  uint8_t  ym2149_mono;    // 1 = Atari ST unipolar equal-weight mono YM2149F
 } vgm_ay_t;
 
 void vgm_ay_init(vgm_ay_t *a, uint32_t clock);
@@ -61,6 +62,8 @@ void vgm_ay_render(vgm_ay_t *a, int32_t *bl, int32_t *br, int n);
 // ---- 3. YM2612 / OPN2 (6-ch 4-op FM + 8-bit DAC) ----
 typedef struct {
   uint8_t  dt, mul, tl, ks, ar, dr, sr, sl, rr, ssg;
+  uint8_t  kc;             // 5-bit keycode (block<<2 | fnum>>9) for KSR & detune
+  uint8_t  ssg_inv;        // SSG-EG phase inversion state
   uint32_t phase;          // Q20 phase (bits 19:10 = 10-bit table index)
   uint32_t inc;
   int32_t  eg_level;       // 0..1023 (0 = max volume, 1023 = silence)
@@ -92,6 +95,8 @@ typedef struct {
   uint8_t  dac_en;
   int16_t  dac_sample;
   uint32_t eg_cnt;
+  uint32_t eg_acc;         // fractional Q16 EG tick accumulator
+  uint32_t eg_step_q16;    // (clock / 432) / VGM_SR in Q16
   uint8_t  dac_vu;
 } vgm_ym2612_t;
 

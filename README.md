@@ -6,7 +6,7 @@
 
 ## English
 
-Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Mini (rev A–F)**, and **Karabas Mini G / G2** (Spartan-6 `xc6slx25`) featuring a classic **Open Cubic Player** inspired interface (800×600, 100×50 text/graphics mode), live 256-point stereo FFT analyzers, full FAT32 Long File Name (LFN) + Cyrillic UTF-8 support, and **67 supported music formats**.
+Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Mini (rev A–F)**, and **Karabas Mini G / G2** (Spartan-6 `xc6slx25`) featuring a classic **Open Cubic Player** inspired interface (800×600, 100×50 text/graphics mode), live 256-point stereo FFT analyzers, full FAT32 Long File Name (LFN) + Cyrillic UTF-8 support, subsong navigation, and **130 supported music formats**.
 
 ### Key Features
 
@@ -14,10 +14,11 @@ Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Min
   - **32-voice hardware TDM mixer (`HW_MIXER`) + Optimized Software Mixer (`SW CPU`):** live A/B switching via `M` hotkey, `F2` Setup, or `Menu+Esc` OSD (`[HW]` / `[SW]` indicator in header).
     - **HW FPGA Mixer v2:** 15-bit DSP48A1 gain precision, 8-entry LUTRAM demand miss FIFO, loop-wrap & partial-line prefetch, zero-click `hold_seen` clearing on voice retrigger/seek, atomic voice commits, and hardware tick-batch burst rendering (`MIX_BATCH`) into the 8192-sample DAC FIFO for 100% jitter-free rhythm at ~1–3% CPU.
     - **SW CPU Mixer:** 48 kHz 15-bit linear interpolation (all 32 channels), full 16-bit RV32IM `mulh` gain precision, register sample caching for SDRAM reads, and zero per-sample SRAM stalls.
-  - **Hardware 18-channel 4-operator OPL3 FM synthesizer (`HW-OPL3`)** in FPGA (`src/rtl/sound/opl3_fm_gen.v`) — crisp, cycle-accurate AdLib and VGM/VGZ OPL2/OPL3 playback.
+  - **Hardware 18-channel 4-operator OPL3 FM synthesizer (`HW-OPL3`)** in FPGA (`src/rtl/sound/opl3_fm_gen.v`) — crisp, cycle-accurate AdLib, Furnace, and VGM/VGZ OPL2/OPL3 playback.
   - **Dual hardware AY-3-8910 / YM2149 (Turbo Sound)** and **hardware SID 8580** in FPGA.
   - **Dual MIDI Engine:** live hot-switching between the onboard **SAM2695** General MIDI chip and the **32-voice SoundFont 2 (`.sf2`)** synthesizer on the FPGA HW Mixer (banks up to 24 MB cached in upper SDRAM so normal tracks don't evict them).
-- **Classic Cubic Player UI (9 Visualization Modes):**
+  - **Dedicated Retro CPU & Chip Synthesizers on RV32IM:** Z80 (`.ay`, `.kss`), 6502/65C02/SM83/SPC700 (`.nsf`, `.nsfe`, `.sap`, `.hes`, `.gbs`, `.spc`), Motorola 68000 (`.sndh`, `.sc68`, `.mdx`), Paula 4/7-ch Amiga synths (`.ahx`, `.hvl`, `.fc`, `.bp`, `.tfmx`/`.mdat`), 3×AY NextDAW (`.daw`), 2×YM2203 TurboSound FM (`.tfc`/`.tfd`/`.tfe`), SAA1099 (`.cop`), and Furnace/DefleMask (`.fur`, `.dmf`).
+- **Classic Cubic Player UI (9 Visualization Modes + Subsongs):**
   - `[F]` File Selector (SD2, FAT32/LFN + Cyrillic UTF-8) with live stereo FFT analyzer
   - `[C]` Channels View (16/32 channels, bidirectional LED volume meters)
   - `[T]` Track / Pattern View (centered scrolling pattern, channel page switching)
@@ -29,20 +30,27 @@ Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Min
   - `[W]` 3D Wurfel Wireframe Mode
   - `[A]` Cycle 4 analyzer color palettes
   - `[M]` Toggle Tracker Mixer (`HW FPGA` / `SW CPU`) with instant live reload for A/B comparison
+  - `[` / `]` (or `,` / `.`) Switch subsongs in multi-track formats (`[Sub X/Y]` indicator in status bar)
   - `[F1]` / `[H]` Built-in Help overlay (all controls & supported formats)
   - `[F2]` Sound Banks, MIDI Synth & Tracker Mixer Setup (`.sf2`, `yrw801.rom`, mixer mode saved to `/config/cubicplayer.ini`)
 
-### Supported Formats (67 extensions + playlists & sound banks)
+### Supported Formats (130 extensions + playlists & sound banks)
 
 | Category | Formats | Engine |
 |---|---|---|
-| **Tracker Modules** | `MOD`, `XM`, `S3M`, `STM`, `IT`, `669`, `MTM`, `ULT`, `FAR`, `OKT`, `PTM`, `MDL`, `MED`, `MMD0`–`MMD3`, `AMF`, `GDM`, `IMF`, `PSM`, `J2B`, `DBM`, `DIGI`, `RTM`, `STX`, `LIQ`, `MGT`, `SFX`, `UMX`, `DTM`, `EMOD`, `FNK`, `WOW`, `NST`, `M15`, `FLT`, `SYM`, `XMF`, `IMS`, `ABK`, `ICE`, `HMN` | Native engines + `libxmp` on 32-voice FPGA `HW_MIXER` |
-| **Digital Audio** | `MP3` (ID3v2.2/2.3/2.4 + ID3v1 UTF-8/UTF-16/CP1251), `FLAC` (8/16/24-bit lossless), `OGG` (Ogg Vorbis), `WAV` (PCM 8/16-bit) | Optimized fixed-point decoders (Helix 32-bit `mulh`, `dr_flac`, Tremor) + 4-pt cubic Hermite resampler → 48 kHz DAC FIFO |
-| **General MIDI** | `MID`, `MIDI`, `RMI` | Onboard **SAM2695** hardware OR 32-voice **SF2 SoundFont** on FPGA `HW_MIXER` |
-| **AdLib / OPL2 / OPL3** | `DRO`, `RAW`, `WLF`, `CMF`, `HSC`, `RAD`, `AMD`, `SA2`, `LDS` | Hardware 18-ch 4-op **OPL3** in FPGA |
-| **VGM / Chiptunes** | `VGM`, `VGZ` | Hardware OPL2/OPL3, OPL4 (`yrw801.rom`), YM2612, OPN, AY, SN76489, SCC, GameBoy, NES APU, HuC6280, OPLL |
-| **AY / YM (ZX / Atari ST)** | `PT3`, `PT2`, `PT1`, `STC`, `ASC`, `PSC`, `SQT`, `STP`, `VTX`, `PSG`, `YM` (incl. LHA-packed YM5/YM6) | Dual hardware **YM2149** in FPGA |
-| **Commodore 64** | `SID` (PSID / RSID) | 6502 CPU core + hardware **SID 8580** in FPGA |
+| **Tracker Modules (46)** | `MOD`, `XM`, `S3M`, `STM`, `IT`, `669`, `MTM`, `ULT`, `FAR`, `OKT`, `PTM`, `MDL`, `MED`, `MMD0`–`MMD3`, `AMF`, `GDM`, `IMF`, `PSM`, `J2B`, `DBM`, `DIGI`, `RTM`, `STX`, `LIQ`, `MGT`, `SFX`, `UMX`, `DTM`, `EMOD`, `FNK`, `WOW`, `NST`, `M15`, `FLT`, `SYM`, `XMF`, `IMS`, `ABK`, `ICE`, `HMN` | Native engines + `libxmp` on 32-voice FPGA `HW_MIXER` / `SW CPU` |
+| **AY / YM / TurboSound / NextDAW (23)** | `PT3`, `PT2`, `PT1`, `VT2`, `TXT`, `STC`, `ST1`, `ST3`, `ASC`, `PSC`, `SQT`, `STP`, `FTC`, `GTR`, `VTX`, `PSG`, `YM` (incl. LHA YM5/YM6), `FYM`, `AYC`, `AY` (Z80 + Beeper/AY), `TS`, `MTC`, `DAW` (ZX Spectrum Next 9-ch 3×AY) | Dual hardware **YM2149** in FPGA + Z80/Beeper & 3×AY NextDAW synth |
+| **ZX Digital DAC (7)** | `CHI`, `DMM`, `DST`, `PDT`, `SQD`, `STR`, `ET1` | 3/4-channel ZX Spectrum sample tracker engine |
+| **TurboSound FM (5)** | `TFC`, `TFD`, `TFM`, `TF0`, `TFE` | Dual YM2203 (OPN FM + SSG) synthesizer |
+| **SAA1099 (1)** | `COP` (E-Tracker), plus SAA1099 in `VGM`/`VGZ` | High-accuracy stereo SAA1099 synthesizer |
+| **Furnace / DefleMask (2)** | `FUR`, `DMF` | Multi-chip tracker (AY/TS, HW OPL/OPL3, OPN/YM2612, SAA1099, SN76489, GB, NES, SCC, PCE) |
+| **VGM / S98 Logs (3)** | `VGM`, `VGZ`, `S98` | HW OPL2/OPL3, OPL4 (`yrw801.rom`), YM2612, OPN/OPNA/OPM, AY, SAA1099, SN76489, SCC, GB, NES, HuC6280, OPLL |
+| **Amiga Synth (10)** | `AHX`, `HVL` (HivelyTracker), `FC`, `FC13`, `FC14`, `SMOD` (Future Composer), `BP`, `BP3` (SoundMon V2/V3), `TFMX`, `MDAT` (4/7-ch TFMX) | Dedicated Amiga Paula 4/7-ch synth engines |
+| **Console & 68k (11)** | `NSF`, `NSFE` (NES), `SPC` (SNES S-DSP), `GBS` (Game Boy), `SAP` (Atari POKEY), `HES` (PC Engine), `KSS` (MSX/SMS), `GYM` (Genesis), `MDX` (Sharp X68000 YM2151+ADPCM), `SNDH`, `SC68` (Atari ST 68k + YM2149 SID/DigiDrums) | Native 6502 / 65C02 / SM83 / SPC700 / Z80 / 68000 CPU cores + chip synths |
+| **AdLib / OPL2 / OPL3 (12)** | `DRO`, `RAW`, `WLF`, `CMF`, `HSC`, `RAD`, `AMD`, `SA2`, `SAT`, `LDS`, `D00`, `A2M` (AdLib Tracker II) | Hardware 18-ch 4-op **OPL3** in FPGA |
+| **General MIDI & Game MIDI (5)** | `MID`, `MIDI`, `RMI`, `MUS` (Doom/DMX), `XMI` (Miles AIL) | Onboard **SAM2695** hardware OR 32-voice **SF2 SoundFont** on FPGA `HW_MIXER` |
+| **Digital Audio (4)** | `MP3` (ID3v2.2/2.3/2.4 + ID3v1 UTF-8/UTF-16/CP1251), `FLAC` (8/16/24-bit lossless), `OGG` (Ogg Vorbis), `WAV` (PCM 8/16-bit) | Optimized fixed-point decoders (Helix 32-bit `mulh`, `dr_flac`, Tremor) + 4-pt cubic Hermite resampler → 48 kHz DAC FIFO |
+| **Commodore 64 (1)** | `SID` (PSID / RSID) | 6502 CPU core + hardware **SID 8580** in FPGA |
 | **Playlists & Banks** | `M3U`, `AYL`, `SF2` (SoundFont 2), `ROM` (Yamaha `yrw801.rom` for OPL4) | Load via `Enter` in file browser or `F2` Setup |
 
 ### Controls
@@ -55,6 +63,7 @@ Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Min
 | `Space` | Pause / Resume |
 | `Esc` | Stop playback / Close Help or Setup overlay |
 | `-` / `=` (`+`) | Volume Down / Up (0..64) |
+| `[` / `]` or `,` / `.` | Previous / Next subsong (for multi-track formats) |
 | `F`, `C`, `T`, `I`, `N`, `G`, `O`, `P`, `W` | Visualization modes (press again to toggle sub-mode) |
 | `A` | Cycle analyzer color palette |
 | `M` | Toggle Tracker Mixer (`HW FPGA` / `SW CPU`) with live A/B reload |
@@ -74,7 +83,7 @@ Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Min
 
 #### RISC-V Firmware + `cubicplayer.kg` Packaging (no Xilinx ISE required)
 
-Prebuilt FPGA bitstreams for **all three boards** ([`src/prebuilt/karabas_go.bin`](src/prebuilt/karabas_go.bin), [`karabas_mini.bin`](src/prebuilt/karabas_mini.bin), [`karabas_minig.bin`](src/prebuilt/karabas_minig.bin) — all with hardware OPL3 and 32-voice `HW_MIXER`) are included, so you can rebuild the firmware and universal `.kg` core in ~30 seconds:
+Prebuilt FPGA bitstreams for **all three boards** ([`src/prebuilt/karabas_go.bin`](src/prebuilt/karabas_go.bin), [`karabas_mini.bin`](src/prebuilt/karabas_mini.bin), [`karabas_minig.bin`](src/prebuilt/karabas_minig.bin) — all with hardware OPL3 and 32-voice `HW_MIXER`) are included, so you can rebuild the firmware and universal `.kg` core in ~1 minute:
 
 1. Install Python 3 and **xPack `riscv-none-elf-gcc`** (RV32IM) — add it to `PATH` or set `RISCV_TOOLCHAIN`.
 2. Run:
@@ -93,7 +102,7 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
 
 **[English](#english)** | **Русский**
 
-Аппаратно-ускоренный мультиформатный музыкальный плеер для **Karabas Go**, **Karabas Mini (rev A–F)** и **Karabas Mini G / G2** (Spartan-6 `xc6slx25`) с классическим интерфейсом в стиле **Open Cubic Player** (800×600, 100×50 символов), живыми 256-точечными стерео FFT-анализаторами, поддержкой длинных имён файлов (LFN + кириллица UTF-8) и **67 музыкальных форматов**.
+Аппаратно-ускоренный мультиформатный музыкальный плеер для **Karabas Go**, **Karabas Mini (rev A–F)** и **Karabas Mini G / G2** (Spartan-6 `xc6slx25`) с классическим интерфейсом в стиле **Open Cubic Player** (800×600, 100×50 символов), живыми 256-точечными стерео FFT-анализаторами, поддержкой длинных имён файлов (LFN + кириллица UTF-8), переключением субтреков и **130 музыкальных форматов**.
 
 ### Основные возможности
 
@@ -101,10 +110,11 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
   - **32-голосый аппаратный TDM-микшер (`HW_MIXER`) + оптимизированный программный микшер (`SW CPU`):** мгновенное переключение на лету клавишей `M`, в меню `F2` или в OSD `Menu+Esc` (индикатор `[HW]` / `[SW]` в шапке).
     - **Аппаратный микшер v2 (FPGA):** 15-битная точность громкости в DSP48A1, 8-слотовая LUTRAM-очередь кэш-промахов, предвыборка на границе петли (`loop_s`) и неполных строк, сброс `hold_seen` при перезапуске/перемотке ноты без щелчков, атомарный коммит голосов и аппаратный пакетный рендер тиков (`MIX_BATCH`) в 8192-сэмпловый DAC FIFO — идеально ровный ритм без джиттера при ~1–3% CPU.
     - **Программный микшер (CPU):** 48 кГц с 15-битной линейной интерполяцией (на всех 32 каналах), полная 16-битная точность громкости через RV32IM `mulh`, регистровый кэш SDRAM-сэмплов и нулевые лишние записи в SRAM.
-  - **Аппаратный 18-канальный 4-операторный FM-синтезатор OPL3 (`HW-OPL3`)** в FPGA (`src/rtl/sound/opl3_fm_gen.v`) — чистое воспроизведение AdLib и VGM/VGZ OPL2/OPL3.
+  - **Аппаратный 18-канальный 4-операторный FM-синтезатор OPL3 (`HW-OPL3`)** в FPGA (`src/rtl/sound/opl3_fm_gen.v`) — чистое воспроизведение AdLib, Furnace и VGM/VGZ OPL2/OPL3.
   - **Двойной аппаратный AY-3-8910 / YM2149 (Turbo Sound)** и **аппаратный SID 8580** в FPGA.
   - **Двойной MIDI-движок:** переключение на лету между встроенным чипом **SAM2695** и **32-голосым SoundFont 2 (`.sf2`)** синтезатором на аппаратном FPGA-микшере (кэширование банка до 24 МБ в верхней области SDRAM — обычные треки его не затирают).
-- **Классический интерфейс Cubic Player (9 режимов визуализации):**
+  - **Нативные эмуляторы ретро-CPU и чипов на RV32IM:** Z80 (`.ay`, `.kss`), 6502/65C02/SM83/SPC700 (`.nsf`, `.nsfe`, `.sap`, `.hes`, `.gbs`, `.spc`), Motorola 68000 (`.sndh`, `.sc68`, `.mdx`), синтезаторы Amiga Paula 4/7 кан. (`.ahx`, `.hvl`, `.fc`, `.bp`, `.tfmx`/`.mdat`), 3×AY NextDAW (`.daw`), 2×YM2203 TurboSound FM (`.tfc`/`.tfd`/`.tfe`), SAA1099 (`.cop`) и Furnace/DefleMask (`.fur`, `.dmf`).
+- **Классический интерфейс Cubic Player (9 режимов визуализации + субтреки):**
   - `[F]` Файловый менеджер (SD2, FAT32/LFN + кириллица UTF-8) со встроенным живым стерео-спектроанализатором
   - `[C]` Каналы (16/32 канала, двунаправленные LED-индикаторы)
   - `[T]` Трекерный вид (центрированный паттерн, переключение страниц каналов)
@@ -116,20 +126,27 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
   - `[W]` 3D Wurfel Mode
   - `[A]` Переключение 4 цветовых палитр анализаторов
   - `[M]` Переключение трекерного микшера (`HW FPGA` / `SW CPU`) с мгновенным перезапуском трека для A/B-сравнения
+  - `[` / `]` (или `,` / `.`) Переключение субтреков в мультитрековых форматах (индикатор `[Sub X/Y]` в нижней строке статуса)
   - `[F1]` / `[H]` Встроенное окно справки (клавиши управления и список всех форматов)
   - `[F2]` Настройка звуковых банков, MIDI-синтезатора и микшера (`.sf2`, `yrw801.rom`, режим микшера в `/config/cubicplayer.ini`)
 
-### Поддерживаемые форматы (67 расширений + плейлисты и банки)
+### Поддерживаемые форматы (130 расширений + плейлисты и банки)
 
 | Категория | Форматы | Движок |
 |---|---|---|
-| **Трекерные модули** | `MOD`, `XM`, `S3M`, `STM`, `IT`, `669`, `MTM`, `ULT`, `FAR`, `OKT`, `PTM`, `MDL`, `MED`, `MMD0`–`MMD3`, `AMF`, `GDM`, `IMF`, `PSM`, `J2B`, `DBM`, `DIGI`, `RTM`, `STX`, `LIQ`, `MGT`, `SFX`, `UMX`, `DTM`, `EMOD`, `FNK`, `WOW`, `NST`, `M15`, `FLT`, `SYM`, `XMF`, `IMS`, `ABK`, `ICE`, `HMN` | Нативные движки + `libxmp` на 32-голосом FPGA `HW_MIXER` |
-| **Цифровое аудио** | `MP3` (ID3v2.2/2.3/2.4 + ID3v1 UTF-8/UTF-16/CP1251), `FLAC` (8/16/24-bit lossless), `OGG` (Ogg Vorbis), `WAV` (PCM 8/16-bit) | Оптимизированные fixed-point декодеры (Helix 32-bit `mulh`, `dr_flac`, Tremor) + 4-точечный кубический ресемплер Эрмита → 48 кГц DAC FIFO |
-| **General MIDI** | `MID`, `MIDI`, `RMI` | Аппаратный **SAM2695** или 32-голосый **SF2 SoundFont** на FPGA `HW_MIXER` |
-| **AdLib / OPL2 / OPL3** | `DRO`, `RAW`, `WLF`, `CMF`, `HSC`, `RAD`, `AMD`, `SA2`, `LDS` | Аппаратный 18-канальный 4-op **OPL3** в FPGA |
-| **VGM / Chiptunes** | `VGM`, `VGZ` | Аппаратный OPL2/OPL3, OPL4 (`yrw801.rom`), YM2612, OPN, AY, SN76489, SCC, GameBoy, NES APU, HuC6280, OPLL |
-| **AY / YM (ZX / Atari ST)** | `PT3`, `PT2`, `PT1`, `STC`, `ASC`, `PSC`, `SQT`, `STP`, `VTX`, `PSG`, `YM` (включая LHA-сжатые YM5/YM6) | Двойной аппаратный **YM2149** в FPGA |
-| **Commodore 64** | `SID` (PSID / RSID) | Эмулятор 6502 + аппаратный **SID 8580** в FPGA |
+| **Трекерные модули (46)** | `MOD`, `XM`, `S3M`, `STM`, `IT`, `669`, `MTM`, `ULT`, `FAR`, `OKT`, `PTM`, `MDL`, `MED`, `MMD0`–`MMD3`, `AMF`, `GDM`, `IMF`, `PSM`, `J2B`, `DBM`, `DIGI`, `RTM`, `STX`, `LIQ`, `MGT`, `SFX`, `UMX`, `DTM`, `EMOD`, `FNK`, `WOW`, `NST`, `M15`, `FLT`, `SYM`, `XMF`, `IMS`, `ABK`, `ICE`, `HMN` | Нативные движки + `libxmp` на 32-голосом FPGA `HW_MIXER` / `SW CPU` |
+| **AY / YM / TurboSound / NextDAW (23)** | `PT3`, `PT2`, `PT1`, `VT2`, `TXT`, `STC`, `ST1`, `ST3`, `ASC`, `PSC`, `SQT`, `STP`, `FTC`, `GTR`, `VTX`, `PSG`, `YM` (вкл. LHA YM5/YM6), `FYM`, `AYC`, `AY` (Z80 + Beeper/AY), `TS`, `MTC`, `DAW` (ZX Spectrum Next 9-кан. 3×AY) | Двойной аппаратный **YM2149** в FPGA + Z80/Beeper и 3×AY NextDAW синтезатор |
+| **ZX Digital DAC (7)** | `CHI`, `DMM`, `DST`, `PDT`, `SQD`, `STR`, `ET1` | 3/4-канальные сэмпловые трекеры ZX Spectrum |
+| **TurboSound FM (5)** | `TFC`, `TFD`, `TFM`, `TF0`, `TFE` | Двойной синтезатор YM2203 (OPN FM + SSG) |
+| **SAA1099 (1)** | `COP` (E-Tracker), а также SAA1099 в `VGM`/`VGZ` | Точный стерео-синтезатор SAA1099 |
+| **Furnace / DefleMask (2)** | `FUR`, `DMF` | Мультичиповые трекеры (AY/TS, HW OPL/OPL3, OPN/YM2612, SAA1099, SN76489, GB, NES, SCC, PCE) |
+| **VGM / S98 логи (3)** | `VGM`, `VGZ`, `S98` | Аппаратный OPL2/OPL3, OPL4 (`yrw801.rom`), YM2612, OPN/OPNA/OPM, AY, SAA1099, SN76489, SCC, GB, NES, HuC6280, OPLL |
+| **Amiga Synth (10)** | `AHX`, `HVL` (HivelyTracker), `FC`, `FC13`, `FC14`, `SMOD` (Future Composer), `BP`, `BP3` (SoundMon V2/V3), `TFMX`, `MDAT` (4/7-кан. TFMX) | Нативные синтезаторы Amiga Paula 4/7 каналов |
+| **Консоли и 68k (11)** | `NSF`, `NSFE` (NES), `SPC` (SNES S-DSP), `GBS` (Game Boy), `SAP` (Atari POKEY), `HES` (PC Engine), `KSS` (MSX/SMS), `GYM` (Genesis), `MDX` (Sharp X68000 YM2151+ADPCM), `SNDH`, `SC68` (Atari ST 68k + YM2149 SID/DigiDrums) | Ядра 6502 / 65C02 / SM83 / SPC700 / Z80 / 68000 + синтез звуковых чипов |
+| **AdLib / OPL2 / OPL3 (12)** | `DRO`, `RAW`, `WLF`, `CMF`, `HSC`, `RAD`, `AMD`, `SA2`, `SAT`, `LDS`, `D00`, `A2M` (AdLib Tracker II) | Аппаратный 18-канальный 4-op **OPL3** в FPGA |
+| **General MIDI и игровой MIDI (5)** | `MID`, `MIDI`, `RMI`, `MUS` (Doom/DMX), `XMI` (Miles AIL) | Аппаратный **SAM2695** или 32-голосый **SF2 SoundFont** на FPGA `HW_MIXER` |
+| **Цифровое аудио (4)** | `MP3` (ID3v2.2/2.3/2.4 + ID3v1 UTF-8/UTF-16/CP1251), `FLAC` (8/16/24-bit lossless), `OGG` (Ogg Vorbis), `WAV` (PCM 8/16-bit) | Оптимизированные fixed-point декодеры (Helix 32-bit `mulh`, `dr_flac`, Tremor) + 4-точечный кубический ресемплер Эрмита → 48 кГц DAC FIFO |
+| **Commodore 64 (1)** | `SID` (PSID / RSID) | Эмулятор 6502 + аппаратный **SID 8580** в FPGA |
 | **Плейлисты и банки** | `M3U`, `AYL`, `SF2` (SoundFont 2), `ROM` (Yamaha `yrw801.rom` для OPL4) | Загрузка по `Enter` в браузере или через меню `F2` |
 
 ### Управление
@@ -142,6 +159,7 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
 | `Space` | Пауза / продолжить |
 | `Esc` | Остановить воспроизведение / закрыть окно |
 | `-` / `=` (`+`) | Уменьшить / увеличить громкость (0..64) |
+| `[` / `]` или `,` / `.` | Предыдущий / следующий субтрек (для мультитрековых форматов) |
 | `F`, `C`, `T`, `I`, `N`, `G`, `O`, `P`, `W` | Режимы отображения и анализаторы (повторное нажатие переключает подрежим) |
 | `A` | Сменить цветовую палитру анализаторов |
 | `M` | Переключить трекерный микшер (`HW FPGA` / `SW CPU`) с мгновенным A/B-перезапуском |
@@ -161,7 +179,7 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
 
 #### Прошивка RISC-V + упаковка `cubicplayer.kg` (без Xilinx ISE)
 
-В репозиторий включены готовые FPGA-битстримы для **всех трёх плат** ([`src/prebuilt/karabas_go.bin`](src/prebuilt/karabas_go.bin), [`karabas_mini.bin`](src/prebuilt/karabas_mini.bin), [`karabas_minig.bin`](src/prebuilt/karabas_minig.bin) — все с аппаратным OPL3 и 32-голосым `HW_MIXER`), поэтому прошивку плеера и универсальный `.kg` можно пересобрать за ~30 секунд:
+В репозиторий включены готовые FPGA-битстримы для **всех трёх плат** ([`src/prebuilt/karabas_go.bin`](src/prebuilt/karabas_go.bin), [`karabas_mini.bin`](src/prebuilt/karabas_mini.bin), [`karabas_minig.bin`](src/prebuilt/karabas_minig.bin) — все с аппаратным OPL3 и 32-голосым `HW_MIXER`), поэтому прошивку плеера и универсальный `.kg` можно пересобрать за ~1 минуту:
 
 1. Установите Python 3 и тулчейн **xPack `riscv-none-elf-gcc`** (RV32IM) — добавьте его в `PATH` или укажите путь в переменной окружения `RISCV_TOOLCHAIN`.
 2. Запустите:

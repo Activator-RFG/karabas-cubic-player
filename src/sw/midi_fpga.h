@@ -1,4 +1,4 @@
-// Hardware General MIDI player (SMF .mid/.midi and RIFF .rmi)
+// Hardware General MIDI player (SMF .mid/.midi, RIFF .rmi, DMX .mus, Miles .xmi)
 // Supports onboard SAM2695 (R_MIDI) and SoundFont 2 (.sf2) on 32-voice FPGA HW_MIXER.
 #pragma once
 #include <stdint.h>
@@ -9,6 +9,7 @@ void midi_fpga_service(void);
 int midi_fpga_active(void);
 int midi_fpga_finished(void);
 void midi_fpga_stop(void);
+int midi_fpga_subsong(int delta, int *cur1, int *total);
 const char *midi_fpga_error(void);
 const char *midi_fpga_title(void);
 int midi_fpga_position(uint32_t *cur, uint32_t *total);

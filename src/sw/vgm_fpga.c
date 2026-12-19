@@ -14,6 +14,7 @@
 #include "vgm_chips.h"
 #include "opl4_wave.h"
 #include "opl3/fast_opl.h"
+#include "saa1099.h"
 #include "fs.h"
 #include "mmio.h"
 #include "audio.h"
@@ -43,7 +44,9 @@ enum {
   VCH_NES,
   VCH_SCC,
   VCH_HUC,
-  VCH_OPL4
+  VCH_OPL4,
+  VCH_SAA0,
+  VCH_SAA1
 };
 
 typedef struct {
@@ -87,7 +90,8 @@ static uint32_t V_pcm_len = 0;
 static uint32_t V_pcm_pos = 0;
 
 // Active chip flags & instances (BSS)
-static uint8_t has_sn0, has_sn1, has_ay0, has_ay1, has_opl3, has_opl3_2, has_opll, has_ym2612, has_gb, has_nes, has_scc, has_huc, has_opl4;
+static uint8_t has_sn0, has_sn1, has_ay0, has_ay1, has_opl3, has_opl3_2, has_opll, has_ym2612, has_gb, has_nes, has_scc, has_huc, has_opl4, has_saa0, has_saa1;
+static uint8_t V_saa_48k = 0;
 static vgm_sn_t     V_sn[2];
 static vgm_ay_t     V_ay[2];
 static fast_opl_t   V_opl3;
@@ -99,6 +103,7 @@ static vgm_nes_t    V_nes;
 static vgm_scc_t    V_scc;
 static vgm_huc_t    V_huc;
 static opl4_wave_t  V_opl4;
+static saa1099_t    V_saa[2];
 
 static uint8_t  V_opl3_vu[18];
 
@@ -242,6 +247,12 @@ static void vgm_build_uich_map(void) {
   if (has_huc) {
     for (int i = 0; i < 6; i++) vgm_add_uich(VCH_HUC, (uint8_t)i, 11, 128);
   }
+  if (has_saa0) {
+    for (int i = 0; i < 6; i++) vgm_add_uich(VCH_SAA0, (uint8_t)i, 13, 128);
+  }
+  if (has_saa1) {
+    for (int i = 0; i < 6; i++) vgm_add_uich(VCH_SAA1, (uint8_t)i, 13, 128);
+  }
   if (V_nch == 0) vgm_add_uich(VCH_AY0, 0, 5, 128);
 }
 
@@ -320,7 +331,8 @@ static void vgm_step_commands(void) {
         V_loops_done++;
         continue;
       }
-      V_active = 0;
+      V_saa_48k = 0;
+  V_active = 0;
       V_ended = 1;
       break;
     }
@@ -437,6 +449,13 @@ static void vgm_step_commands(void) {
           if (has_huc) vgm_huc_write(&V_huc, a, d);
         } else V_pos = V_len;
         break;
+      case 0xBD: // Philips SAA1099 (SAM Coupe / Game Blaster CMS, bit7 of reg = chip 1)
+        if (V_pos + 2 <= V_len) {
+          uint8_t a = V_buf[V_pos], d = V_buf[V_pos + 1]; V_pos += 2;
+          if (a & 0x80u) { if (has_saa1) saa1099_write(&V_saa[1], a & 0x7Fu, d); }
+          else           { if (has_saa0) saa1099_write(&V_saa[0], a & 0x7Fu, d); }
+        } else V_pos = V_len;
+        break;
       case 0xD0: // YMF278B (OPL4): ports 0 & 1 = OPL3 FM, port 2 = 24-ch wavetable
         if (V_pos + 3 <= V_len) {
           uint8_t pp = V_buf[V_pos], aa = V_buf[V_pos + 1], dd = V_buf[V_pos + 2];
@@ -467,7 +486,8 @@ static void vgm_step_commands(void) {
           V_pos = V_loop_off;
           V_loops_done++;
         } else {
-          V_active = 0;
+          V_saa_48k = 0;
+  V_active = 0;
           V_ended = 1;
         }
         break;
@@ -622,6 +642,7 @@ void vgm_fpga_stop(void) {
     V_hw_opl = 0;
     V_hw_opl_mix = 0;
   }
+  V_saa_48k = 0;
   V_active = 0;
   V_ended = 0;
   V_paused = 0;
@@ -630,7 +651,7 @@ void vgm_fpga_stop(void) {
   V_pcm = NULL;
   V_pcm_len = 0;
   V_nch = 0;
-  has_sn0 = has_sn1 = has_ay0 = has_ay1 = has_opl3 = has_opl3_2 = has_opll = has_ym2612 = has_gb = has_nes = has_scc = has_huc = has_opl4 = 0;
+  has_sn0 = has_sn1 = has_ay0 = has_ay1 = has_opl3 = has_opl3_2 = has_opll = has_ym2612 = has_gb = has_nes = has_scc = has_huc = has_opl4 = has_saa0 = has_saa1 = 0;
   memset(V_vu, 0, sizeof(V_vu));
   memset(V_opl3_vu, 0, sizeof(V_opl3_vu));
   V_last_l = V_last_r = V_peak_l = V_peak_r = 0;
@@ -826,7 +847,21 @@ int vgm_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progres
     }
   }
 
-  if (!(has_sn0 || has_ay0 || has_opl3 || has_opll || has_ym2612 || has_gb || has_nes || has_scc || has_huc)) {
+  if (ver >= 0x171u && doff >= 0xCCu) {
+    uint32_t saa_clk = le32(d + 0xC8);
+    if (saa_clk) {
+      has_saa0 = 1;
+      saa1099_init(&V_saa[0], saa_clk & 0x3FFFFFFFu, VGM_SR, 2);
+      saa1099_clear(&V_saa[0]);
+      if (saa_clk & 0x40000000u) {
+        has_saa1 = 1;
+        saa1099_init(&V_saa[1], saa_clk & 0x3FFFFFFFu, VGM_SR, 2);
+        saa1099_clear(&V_saa[1]);
+      }
+    }
+  }
+
+  if (!(has_sn0 || has_ay0 || has_opl3 || has_opll || has_ym2612 || has_gb || has_nes || has_scc || has_huc || has_saa0)) {
     // Identify which unsupported chip is present so the user sees an exact reason
     static const struct { uint8_t off; const char *name; } unsup[] = {
       { 0x30, "VGM: no YM2151" },  { 0x38, "VGM: no SegaPCM" }, { 0x40, "VGM: no RF5C68" },
@@ -877,9 +912,23 @@ int vgm_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progres
   V_hw_opl = 0;
   V_hw_opl_mix = 0;
   V_fm_used = 0;
+  V_saa_48k = 0;
+  if (has_saa0 && !(has_sn0 | has_sn1 | has_ay0 | has_ay1 | has_opl3 | has_opl3_2 |
+                    has_opll | has_ym2612 | has_gb | has_nes | has_scc | has_huc | has_opl4)) {
+    // Pure SAA1099 VGM: render natively at 48 kHz (oversample=1 -> 96 kHz internal, ~17 MIPS)
+    // to eliminate 24 kHz aliasing and linear-interpolation artifacts!
+    uint32_t saa_clk = le32(d + 0xC8) & 0x3FFFFFFFu;
+    V_saa_48k = 1;
+    saa1099_init(&V_saa[0], saa_clk, 48000u, 1);
+    saa1099_clear(&V_saa[0]);
+    if (has_saa1) {
+      saa1099_init(&V_saa[1], saa_clk, 48000u, 1);
+      saa1099_clear(&V_saa[1]);
+    }
+  }
   if (R_OPL_MAGIC == OPL3_HW_MAGIC) {
     int other = has_sn0 | has_sn1 | has_ay0 | has_ay1 | has_ym2612 |
-                has_gb | has_nes | has_scc | has_huc | has_opl3_2;
+                has_gb | has_nes | has_scc | has_huc | has_opl3_2 | has_saa0 | has_saa1;
     if (!other && !has_opl4 && ((has_opl3 && !has_opll) || (has_opll && !has_opl3))) {
       V_hw_opl = 1;
       hw_opl_reset();
@@ -954,6 +1003,82 @@ void vgm_fpga_service(void) {
         // Let CPU return to OCP UI while FPGA renders bursts >= 256 samples (~5.3 ms) in parallel
         if (n48 >= 256u) break;
       }
+    }
+    return;
+  }
+
+  if (V_saa_48k) {
+    int free = audio_free();
+    if (free < 256) return;
+    int rem = (free > 4096) ? 1024 : 512;
+    if (rem > free - 32) rem = free - 32;
+    if (rem <= 0) return;
+
+    int vol = V_vol;
+    int32_t pk_l = V_peak_l, pk_r = V_peak_r;
+    int16_t last_l = (int16_t)V_last_l, last_r = (int16_t)V_last_r;
+    int total_out = 0;
+    int32_t bl[VGM_BLK], br[VGM_BLK];
+
+    while (rem > 0 && V_active) {
+      if (V_wait == 0) {
+        vgm_step_commands();
+        if (!V_active) break;
+        if (V_wait == 0) continue;
+      }
+      // Exact 44,100 Hz -> 48,000 Hz rational conversion (160 / 147)
+      uint32_t max_n = (uint32_t)(rem < VGM_BLK ? rem : VGM_BLK);
+      uint32_t avail48 = (V_wait_acc + V_wait * 160u) / 147u;
+      int n;
+      if (avail48 == 0u) {
+        // Sub-sample wait: consume all remaining VGM ticks into accumulator and step next command
+        V_wait_acc += V_wait * 160u;
+        V_played_samples += V_wait;
+        V_wait = 0;
+        continue;
+      }
+      if (avail48 <= max_n) {
+        n = (int)avail48;
+        uint32_t num = V_wait_acc + V_wait * 160u;
+        V_wait_acc = num - (uint32_t)n * 147u;
+        V_played_samples += V_wait;
+        V_wait = 0;
+      } else {
+        n = (int)max_n;
+        uint32_t need = (uint32_t)n * 147u;
+        uint32_t take = (need > V_wait_acc) ? ((need - V_wait_acc + 159u) / 160u) : 0u;
+        if (take > V_wait) take = V_wait;
+        V_wait_acc = V_wait_acc + take * 160u - need;
+        V_wait -= take;
+        V_played_samples += take;
+      }
+
+      for (int i = 0; i < n; i++) { bl[i] = 0; br[i] = 0; }
+      saa1099_render(&V_saa[0], bl, br, n);
+      if (has_saa1) saa1099_render(&V_saa[1], bl, br, n);
+
+      for (int i = 0; i < n; i++) {
+        int32_t sl = (bl[i] * vol) >> 6;
+        int32_t sr = (br[i] * vol) >> 6;
+        if (sl > 32767) sl = 32767; else if (sl < -32768) sl = -32768;
+        if (sr > 32767) sr = 32767; else if (sr < -32768) sr = -32768;
+        int16_t cl = (int16_t)sl, cr = (int16_t)sr;
+        MMIO(0x70) = ((uint32_t)(uint16_t)cl << 16) | (uint32_t)(uint16_t)cr;
+        int32_t al = cl < 0 ? -cl : cl;
+        int32_t ar = cr < 0 ? -cr : cr;
+        if (al > pk_l) pk_l = al;
+        if (ar > pk_r) pk_r = ar;
+        last_l = cl; last_r = cr;
+      }
+      rem -= n;
+      total_out += n;
+    }
+
+    V_peak_l = pk_l; V_peak_r = pk_r;
+    V_last_l = last_l; V_last_r = last_r;
+    if (total_out > 0) {
+      audio_note_written(total_out);
+      info_audio((int16_t)(pk_l > 32767 ? 32767 : pk_l), (int16_t)(pk_r > 32767 ? 32767 : pk_r));
     }
     return;
   }
@@ -1082,6 +1207,8 @@ void vgm_fpga_service(void) {
     if (has_gb)     vgm_gb_render(&V_gb, bl, br, n);
     if (has_nes)    vgm_nes_render(&V_nes, bl, br, n);
     if (has_huc)    vgm_huc_render(&V_huc, bl, br, n);
+    if (has_saa0)   saa1099_render(&V_saa[0], bl, br, n);
+    if (has_saa1)   saa1099_render(&V_saa[1], bl, br, n);
 
     for (int i = 0; i < n; i++) {
       int32_t sl = (bl[i] * vol) >> 6;
@@ -1133,7 +1260,7 @@ void vgm_fpga_info(fmt_info_t *o) {
   uint32_t tick60 = V_played_samples / 735u;
   uint32_t tot60 = V_total_samples ? (V_total_samples / 735u) : 64u;
   o->channels = V_nch;
-  o->samples = 12;
+  o->samples = 13;
   o->order = (int)((tick60 >> 6) > 255u ? 255u : (tick60 >> 6));
   o->pattern = (int)((tick60 >> 6) & 0xFFu);
   o->row = (int)(tick60 & 63u);
@@ -1157,6 +1284,8 @@ static uint8_t vgm_ch_vu(const vgm_uich_t *u) {
     case VCH_SCC:    return V_scc.vu[u->sub];
     case VCH_HUC:    return V_huc.vu[u->sub];
     case VCH_OPL4:   return V_opl4.ch[u->sub].vu;
+    case VCH_SAA0:   return V_saa[0].vu[u->sub];
+    case VCH_SAA1:   return V_saa[1].vu[u->sub];
     default:         return 0;
   }
 }
@@ -1198,7 +1327,7 @@ int vgm_fpga_pause(int on) {
 }
 
 int vgm_fpga_inst_name(int idx1, char *dst, int cap) {
-  static const char *const nm[12] = {
+  static const char *const nm[13] = {
     "YM2612 / OPN 4-Op FM",
     "YM2612 FM6 / 8-bit DAC",
     "SN76489 Sega Square",
@@ -1210,9 +1339,10 @@ int vgm_fpga_inst_name(int idx1, char *dst, int cap) {
     "NES RP2A03 APU",
     "Konami K051649 SCC Wave",
     "HuC6280 PC Engine Wave",
-    "YMF278B OPL4 Wavetable"
+    "YMF278B OPL4 Wavetable",
+    "Philips SAA1099 (SAASound)"
   };
-  if (!dst || cap <= 0 || idx1 < 1 || idx1 > 12) return 0;
+  if (!dst || cap <= 0 || idx1 < 1 || idx1 > 13) return 0;
   const char *s = nm[idx1 - 1];
   int i = 0;
   for (; s[i] && i < cap - 1; i++) dst[i] = s[i];
@@ -1235,6 +1365,10 @@ int vgm_fpga_chan_state(fmt_chan_state_t *out, int max_ch) {
       if (pl > pr) pan = (pl >= 1023u) ? 240 : (uint8_t)(128 + (pl >> 2));
       else if (pr > pl) pan = (pr >= 1023u) ? 16 : (uint8_t)(128 - (pr >> 2));
       else pan = 128;
+    } else if (u->kind == VCH_SAA0) {
+      pan = V_saa[0].pan[u->sub];
+    } else if (u->kind == VCH_SAA1) {
+      pan = V_saa[1].pan[u->sub];
     }
     out[i].active = (uint8_t)(vu > 4);
     out[i].pan = pan;

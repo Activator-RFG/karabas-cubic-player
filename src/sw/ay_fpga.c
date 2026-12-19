@@ -208,6 +208,12 @@ static void ay_mix(int n, int emit) {
   }
 }
 
+static uint32_t ay_tick_samples(void) {
+  int hz = engine_mode ? ay_engine_int_freq() : 50;
+  if (hz < 10 || hz > 400) hz = 50;
+  return 48000u / (uint32_t)hz;
+}
+
 void pt3_service(void) {
   if (!active || paused) return;
 #ifdef AY_HW
@@ -221,7 +227,7 @@ void pt3_service(void) {
       if (engine_mode) ay_engine_tick(); else ayp_tick();
       ticks++;
       for (int c = 0; c < nchips; c++) ay_hw_sync(c, 0);
-      tick_left = AY_TICK;
+      tick_left = ay_tick_samples();
     }
     int n = free > AY_CHUNK ? AY_CHUNK : free;
     if (n > (int) tick_left) n = (int) tick_left;
@@ -248,7 +254,7 @@ void pt3_service(void) {
       if (engine_mode) ay_engine_tick(); else ayp_tick();
       ticks++;
       apply_ay_regs();
-      tick_left = AY_TICK;
+      tick_left = ay_tick_samples();
     }
     int n = free > AY_CHUNK ? AY_CHUNK : free;
     if (n > (int) tick_left) n = (int) tick_left;
@@ -415,6 +421,52 @@ int sqt_start(const play_src_t *src, uint32_t size, play_progress_t progress) { 
 int stp_start(const play_src_t *src, uint32_t size, play_progress_t progress) { return start_engine(AYF_STP, src, size, progress); }
 int vtx_start(const play_src_t *src, uint32_t size, play_progress_t progress) { return start_engine(AYF_VTX, src, size, progress); }
 int psg_start(const play_src_t *src, uint32_t size, play_progress_t progress) { return start_engine(AYF_PSG, src, size, progress); }
+int vt2_start(const play_src_t *src, uint32_t size, play_progress_t progress) { return start_engine(AYF_VT2, src, size, progress); }
+int ftc_start(const play_src_t *src, uint32_t size, play_progress_t progress) { return start_engine(AYF_FTC, src, size, progress); }
+int gtr_start(const play_src_t *src, uint32_t size, play_progress_t progress) { return start_engine(AYF_GTR, src, size, progress); }
+int st3_start(const play_src_t *src, uint32_t size, play_progress_t progress) { return start_engine(AYF_ST3, src, size, progress); }
+int fym_start(const play_src_t *src, uint32_t size, play_progress_t progress) { return start_engine(AYF_FYM, src, size, progress); }
+int st1_start(const play_src_t *src, uint32_t size, play_progress_t progress) { return start_engine(AYF_ST1, src, size, progress); }
+int ayc_start(const play_src_t *src, uint32_t size, play_progress_t progress) { return start_engine(AYF_AYC, src, size, progress); }
+
+int ay_start_pair(int fmt0, const uint8_t *d0, uint32_t sz0,
+                  int fmt1, const uint8_t *d1, uint32_t sz1,
+                  uint32_t file_size, const char *title_ovr) {
+  active = 0; ended = 0; paused = 0; tick_left = 0; ticks = 0; pt3_size = file_size;
+  last_l = last_r = peak_l = peak_r = 0;
+  memset(vu, 0, sizeof(vu));
+  err[0] = 0;
+#ifdef AY_HW
+  ay_hw_ctl(0, 0);
+#endif
+  if (ay_engine_start_pair(fmt0, d0, sz0, fmt1, d1, sz1) != 0) {
+    set_error("TS/MTC: bad AY module");
+    return -1;
+  }
+  nchips = ay_engine_channels() > 3 ? 2 : 1;
+  if (nchips > 2) nchips = 2;
+  engine_mode = 1;
+  memset(title, 0, sizeof(title));
+  const char *t = (title_ovr && title_ovr[0]) ? title_ovr : ay_engine_title();
+  for (int n = 0; t && t[n] && n < (int) sizeof(title) - 1; n++) title[n] = t[n];
+#ifdef AY_HW
+  ay_hw_reset();
+  for (volatile int i = 0; i < 2000; i++) ;
+  ay_engine_tick();
+  ticks = 1;
+  for (int c = 0; c < nchips; c++) ay_hw_sync(c, 1);
+  tick_left = 0;
+#else
+  ay_init(&ayemu[0]);
+  ay_init(&ayemu[1]);
+  ay_engine_tick();
+  ticks = 1;
+  apply_ay_regs();
+  tick_left = 0;
+#endif
+  active = 1;
+  return 0;
+}
 
 void pt3_stop(void) {
   if (engine_mode) ay_engine_stop();
@@ -438,14 +490,16 @@ int pt3_position(uint32_t *cur, uint32_t *total) {
 }
 
 void pt3_info(fmt_info_t *o) {
+  int hz = engine_mode ? ay_engine_int_freq() : 50;
+  if (hz < 10 || hz > 400) hz = 50;
   o->channels = engine_mode ? ay_engine_channels() : ayp_channels();
   o->samples = 0;
   o->order = 0;
   o->pattern = 0;
   o->row = 0;
-  o->song_len = engine_mode ? (ay_engine_length() / 50) : (int) (ayp_length() / 50u);
+  o->song_len = engine_mode ? (ay_engine_length() / hz) : (int) (ayp_length() / 50u);
   o->speed = 1;
-  o->bpm = 50;
+  o->bpm = hz;
   o->size = pt3_size;
 }
 

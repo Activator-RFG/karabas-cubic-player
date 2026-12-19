@@ -22,3 +22,4 @@ void sid_fpga_audio(fmt_audio_t *o);
 int sid_fpga_get_volume(void);
 int sid_fpga_set_volume(int v);
 int sid_fpga_pause(int on);
+int sid_fpga_subsong(int delta, int *cur1, int *total);

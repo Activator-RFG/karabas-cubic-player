@@ -482,12 +482,12 @@ void fast_opl_render(fast_opl_t *c, int32_t *bl, int32_t *br, int n) {
           int32_t out = 0;
           if (m_amp) {
             mph += minc;
-            uint32_t idx = (ci == 7) ? ((lfsr & 1u) ? 180u : 13u) : ((mph >> 12) & 255u);
+            uint32_t idx = (ci == 7) ? ((lfsr & 1u) ? 192u : 64u) : ((mph >> 12) & 255u);
             out += (mwf[idx] * m_amp) >> 11;
           }
           if (k_amp) {
             kph += kinc;
-            uint32_t idx = (lfsr & 1u) ? 160u : 32u;
+            uint32_t idx = (lfsr & 1u) ? 192u : 64u;
             out += (kwf[idx] * k_amp) >> 11;
           }
           bl[i] += out; br[i] += out;

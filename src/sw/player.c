@@ -18,6 +18,7 @@
 #include "fpga.h"
 #include "plog.h"
 #include "src.h"
+#include "fur_fpga.h"
 #include "audio.h"
 #include "player_info.h"
 #include "spi.h"
@@ -28,6 +29,10 @@
 #include "mp3_fpga.h"
 #include "flac_fpga.h"
 #include "ogg_fpga.h"
+#include "cop_fpga.h"
+#include "tfm_fpga.h"
+#include "ay_emul_fpga.h"
+#include "con_fpga.h"
 #include "wav_fpga.h"
 #include "settings.h"
 
@@ -38,7 +43,10 @@ static browser_t br;
 static char msg[64] = "ready";
 static int playing = 0;
 static int playing_sd1 = 0;
+static const fmt_module_t *cur_fmt = NULL;
 static char cur_path[FS_PATH_MAX + FS_NAME_MAX + 2];   /* the file that is playing */
+static char loading_path[FS_PATH_MAX + FS_NAME_MAX + 2]; /* set before m->play() for companion files (.smpl) */
+const char *player_cur_path(void) { return loading_path[0] ? loading_path : cur_path; }
 /* Set when the selector was moved onto the entry that is playing: Enter then
    restarts it instead of skipping to the next file (see the Enter case). */
 static int restart_armed;
@@ -367,11 +375,27 @@ static void np_set(const fmt_module_t *m, const char *name) {
   np_copy(m, name);
 }
 
-static void playing_status(const fmt_module_t *m, int sd1, const char *name) {
-  char b[32], *q = b;
-  q = str_cpy(b, sd1 ? "playing SD1 " : "playing ");
-  str_cpy(q, m->id);
+static void refresh_playing_status(void) {
+  if (!playing || !cur_fmt) return;
+  char b[64], *q = b;
+  q = str_cpy(b, playing_sd1 ? "playing SD1 " : "playing ");
+  q = str_cpy(q, cur_fmt->id);
+  int cur1 = 0, tot = 0;
+  if (fmt_subsong(0, &cur1, &tot) && tot > 1) {
+    q = str_cpy(q, " [Sub ");
+    q = u2s(q, (uint32_t)cur1, 0);
+    *q++ = '/';
+    q = u2s(q, (uint32_t)tot, 0);
+    *q++ = ']';
+    *q = 0;
+  }
   status(b);
+}
+
+static void playing_status(const fmt_module_t *m, int sd1, const char *name) {
+  cur_fmt = m;
+  playing_sd1 = sd1;
+  refresh_playing_status();
   np_set(m, name);
 }
 
@@ -425,7 +449,9 @@ static int play_selected(void) {
   draw_view();
   play_src_t src = { &f, NULL };
   playing_sd1 = 0;
+  { char *q = str_cpy(loading_path, full); (void) q; }
   int rc = m->play(&src, file_size, progress);
+  loading_path[0] = 0;
   f_close(&f);
   if (rc == 0) {
     { char *q = str_cpy(cur_path, full); (void) q; }
@@ -434,6 +460,8 @@ static int play_selected(void) {
     fmt_set_volume(volume_setting);
     /* Pre-fill DAC FIFO cushion (>135 ms) BEFORE resetting underrun stats so U starts at 0. */
     if (mp3_active() || flac_fpga_active() || ogg_fpga_active() || wav_fpga_active()
+        || cop_fpga_active() || tfm_fpga_active() || fur_fpga_active() || vgm_fpga_active()
+        || ay_emul_active() || con_active()
         || fpga_tracker_mixer_kind() == 1) {
       for (int p = 0; p < 32 && audio_free() >= 1800; p++) fmt_service();
     }
@@ -460,7 +488,9 @@ static void reload_current_track(void) {
   fmt_stop();
   playing = 0;
   play_src_t src = { &f, NULL };
+  { char *q = str_cpy(loading_path, cur_path); (void) q; }
   int rc = m->play(&src, file_size, progress);
+  loading_path[0] = 0;
   f_close(&f);
   if (rc == 0) {
     playing = 1;
@@ -469,7 +499,7 @@ static void reload_current_track(void) {
     for (int p = 0; p < 16 && audio_free() >= 1800; p++) fmt_service();
     audio_reset_stats();
     mix_t0 = R_US; mix_w0 = audio_written(); mix_msg[0] = 0;
-    np_set(m, name);
+    playing_status(m, 0, name);
   } else {
     np_on = 0;
     status(m->error ? m->error() : fmt_error());
@@ -529,24 +559,26 @@ static void core_reset(void) {
 static void key(key_ev_t *e) {
   int nav = 0;
   if (e->key == K_F1 || e->key == K_H) {
+    if (e->repeat) return;
     help_open = !help_open;
     if (help_open) {
       setup_open = 0;
       status("F1/H: Help - Controls & Supported Formats");
     } else {
-      status(playing ? "playing" : "ready");
+      if (playing) refresh_playing_status(); else status("ready");
     }
     draw_view();
     return;
   }
   if (e->key == K_F2) {
+    if (e->repeat) return;
     setup_open = !setup_open;
     if (setup_open) {
       help_open = 0;
       setup_scan_banks();
       status("F2: Sound Banks & Synth Setup");
     } else {
-      status(playing ? "playing" : "ready");
+      if (playing) refresh_playing_status(); else status("ready");
     }
     draw_view();
     return;
@@ -655,6 +687,17 @@ static void key(key_ev_t *e) {
       u2s(q, (uint32_t) v, 0);
       status(b);
       update_view();
+      return;
+    }
+    case K_LBRACKET: case K_RBRACKET: case K_COMMA: case K_PERIOD: {
+      int delta = (e->key == K_RBRACKET || e->key == K_PERIOD) ? 1 : -1;
+      int cur1 = 0, tot = 0;
+      if (playing && fmt_subsong(delta, &cur1, &tot)) {
+        const char *t = fmt_title();
+        if (t && t[0]) str_ncpy(np_title, t, sizeof(np_title));
+        refresh_playing_status();
+        draw_view();
+      }
       return;
     }
     case K_M:
@@ -844,11 +887,12 @@ void player_run(void) {
     }
     // Keep analyzers & player panel running smoothly; give heavy SW codecs/mixers ample headroom
     uint32_t panel_us = ogg_fpga_active() ? 60000u :
-                        (mp3_active() || fpga_tracker_mixer_kind() == 1) ? 45000u : 33000u;
+                        (mp3_active() || fur_fpga_active() || ay_emul_active() || con_active() || fpga_tracker_mixer_kind() == 1) ? 50000u : 33000u;
     if (np_on && (uint32_t) (R_US - np_us) >= panel_us) {
-      if ((mp3_active() || flac_fpga_active() || ogg_fpga_active() || fpga_tracker_mixer_kind() == 1)
-          && audio_free() >= 2400) {
-        for (int p = 0; p < 3 && audio_free() >= 2400; p++) fmt_service();
+      if ((fur_fpga_active() || ay_emul_active() || con_active() || mp3_active() || flac_fpga_active() || ogg_fpga_active() || fpga_tracker_mixer_kind() == 1)
+          && audio_free() >= 1536) {
+        int max_p = (fur_fpga_active() || ay_emul_active() || con_active()) ? 2 : 4;
+        for (int p = 0; p < max_p && audio_free() >= 1536; p++) fmt_service();
       }
       np_us = R_US;
       uint32_t c, t;

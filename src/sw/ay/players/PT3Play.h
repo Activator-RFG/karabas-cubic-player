@@ -217,7 +217,7 @@ void PT3_Init(AYSongInfo &info)
         version = header->PT3_MusicName[13] - 0x30;
     }
     unsigned int mode = 0;
-    if(PT3_IsSingleTS(module, info.module_len, &mode))
+    if(!info.no_internal_ts && PT3_IsSingleTS(module, info.module_len, &mode))
     {
         // One-module TurboSound: both chips share the module, each has its own state.
         info.is_ts = true;
@@ -233,7 +233,7 @@ void PT3_Init(AYSongInfo &info)
         }
         memset(info.data1, 0, sizeof(PT3_SongInfo));
     }
-    else
+    else if(!info.no_internal_ts && info.module_len > 0x63)
     {
         unsigned char *ptr = PT3_FindSig(module + 0x63, info.module_len - 0x63);
         if((unsigned long)ptr > 0)
@@ -766,13 +766,14 @@ void PT3_Play(AYSongInfo &info)
         PT3_Play_Chip(info, 1);
 }
 
-unsigned long PT3_GetTime(unsigned char *module, unsigned long &Loop)
+unsigned long PT3_GetTime(unsigned char *module, unsigned long mod_len, unsigned long &Loop)
 {
     char a1, a2, a3, a11, a22, a33;
     unsigned long j1, j2, j3;
     int c1, c2, c3, c4, c5, c8;
     long i, j, tm = 0;
     unsigned char b;
+    if(!module || mod_len < 202) return 0;
     PT3_File *header = (PT3_File *)module;
     unsigned char ptDelay = header->PT3_Delay;
     unsigned char ptNumPos = header->PT3_NumberOfPositions;
@@ -780,28 +781,35 @@ unsigned long PT3_GetTime(unsigned char *module, unsigned long &Loop)
     unsigned short ptPatPt = PT3_PatternsPointer;
     const unsigned char *ptPosList = (unsigned char *)&header->PT3_PositionList[0];
 
-    b = ptDelay;
+    b = ptDelay ? ptDelay : 3;
     a11 = a22 = a33 = 1;
     for(i = 0; i < ptNumPos; i++)
     {
+        if((unsigned long)(0xC9 + i) >= mod_len) break;
         if(i == ptLoopPos)
         {
             Loop = tm;
         }
-        j1 = ay_sys_getword(&module[ptPatPt + ptPosList[i] * 2]);
-        j2 = ay_sys_getword(&module[ptPatPt + ptPosList[i] * 2 + 2]);
-        j3 = ay_sys_getword(&module[ptPatPt + ptPosList[i] * 2 + 4]);
+        unsigned long poff = (unsigned long)ptPatPt + (unsigned long)ptPosList[i] * 2ul;
+        if(poff + 6ul > mod_len) break;
+        j1 = ay_sys_getword(&module[poff]);
+        j2 = ay_sys_getword(&module[poff + 2]);
+        j3 = ay_sys_getword(&module[poff + 4]);
+        if(j1 >= mod_len || j2 >= mod_len || j3 >= mod_len) break;
         a1 = a2 = a3 = 1;
+        int row_guard = 0;
         do
         {
+            if(++row_guard > 512) break;
             a1--;
             if(a1 == 0)
             {
-                if(module[j1] == 0)
+                if(j1 >= mod_len || module[j1] == 0)
                     break;
                 j = c1 = c2 = c3 = c4 = c5 = c8 = 0;
                 do
                 {
+                    if(j1 >= mod_len) break;
                     unsigned char val = module[j1];
                     if(val == 0xd0 || val == 0xc0 || (val >= 0x50 && val <= 0xaf))
                     {
@@ -820,7 +828,7 @@ unsigned long PT3_GetTime(unsigned char *module, unsigned long &Loop)
                     else if(val == 0xb1)
                     {
                         j1++;
-                        a11 = module[j1];
+                        if(j1 < mod_len) a11 = module[j1];
                     }
                     else if(val >= 0x11 && val <= 0x1f)
                     {
@@ -830,64 +838,27 @@ unsigned long PT3_GetTime(unsigned char *module, unsigned long &Loop)
                     {
                         switch(val)
                         {
-                            case 1:
-                                j++;
-                                c1 = j;
-                                break;
-                            case 2:
-                                j++;
-                                c2 = j;
-                                break;
-                            case 3:
-                                j++;
-                                c3 = j;
-                                break;
-                            case 4:
-                                j++;
-                                c4 = j;
-                                break;
-                            case 5:
-                                j++;
-                                c5 = j;
-                                break;
-                            case 8:
-                                j++;
-                                c8 = j;
-                                break;
-                            case 9:
-                                j++;
-                                break;
-                            default:
-                                break;
+                            case 1: j++; c1 = j; break;
+                            case 2: j++; c2 = j; break;
+                            case 3: j++; c3 = j; break;
+                            case 4: j++; c4 = j; break;
+                            case 5: j++; c5 = j; break;
+                            case 8: j++; c8 = j; break;
+                            case 9: j++; break;
+                            default: break;
                         }
                     }
                     j1++;
                 }
                 while(true);
 
-                while(j > 0)
+                while(j > 0 && j1 < mod_len)
                 {
-                    if(j == c1 || j == c8)
-                    {
-                        j1 += 3;
-                    }
-                    else if(j == c2)
-                    {
-                        j1 += 5;
-                    }
-                    else if(j == c3 || j == c4)
-                    {
-                        j1++;
-                    }
-                    else if(j == c5)
-                    {
-                        j1 += 2;
-                    }
-                    else
-                    {
-                        b = module[j1];
-                        j1++;
-                    }
+                    if(j == c1 || j == c8) j1 += 3;
+                    else if(j == c2) j1 += 5;
+                    else if(j == c3 || j == c4) j1++;
+                    else if(j == c5) j1 += 2;
+                    else { b = module[j1]; j1++; }
                     j--;
                 }
             }
@@ -897,6 +868,7 @@ unsigned long PT3_GetTime(unsigned char *module, unsigned long &Loop)
                 j = c1 = c2 = c3 = c4 = c5 = c8 = 0;
                 do
                 {
+                    if(j2 >= mod_len) break;
                     unsigned char val = module[j2];
                     if(val == 0xd0 || val == 0xc0 || (val >= 0x50 && val <= 0xaf))
                     {
@@ -904,84 +876,34 @@ unsigned long PT3_GetTime(unsigned char *module, unsigned long &Loop)
                         j2++;
                         break;
                     }
-                    else if(val == 0x10 || val >= 0xf0)
-                    {
-                        j2++;
-                    }
-                    else if(val >= 0xb2 && val <= 0xbf)
-                    {
-                        j2 += 2;
-                    }
-                    else if(val == 0xb1)
-                    {
-                        j2++;
-                        a22 = module[j2];
-                    }
-                    else if(val >= 0x11 && val <= 0x1f)
-                    {
-                        j2 += 3;
-                    }
+                    else if(val == 0x10 || val >= 0xf0) j2++;
+                    else if(val >= 0xb2 && val <= 0xbf) j2 += 2;
+                    else if(val == 0xb1) { j2++; if(j2 < mod_len) a22 = module[j2]; }
+                    else if(val >= 0x11 && val <= 0x1f) j2 += 3;
                     else
                     {
                         switch(val)
                         {
-                            case 1:
-                                j++;
-                                c1 = j;
-                                break;
-                            case 2:
-                                j++;
-                                c2 = j;
-                                break;
-                            case 3:
-                                j++;
-                                c3 = j;
-                                break;
-                            case 4:
-                                j++;
-                                c4 = j;
-                                break;
-                            case 5:
-                                j++;
-                                c5 = j;
-                                break;
-                            case 8:
-                                j++;
-                                c8 = j;
-                                break;
-                            case 9:
-                                j++;
-                                break;
-                            default:
-                                break;
+                            case 1: j++; c1 = j; break;
+                            case 2: j++; c2 = j; break;
+                            case 3: j++; c3 = j; break;
+                            case 4: j++; c4 = j; break;
+                            case 5: j++; c5 = j; break;
+                            case 8: j++; c8 = j; break;
+                            case 9: j++; break;
+                            default: break;
                         }
                     }
                     j2++;
                 }
                 while(true);
-                while(j > 0)
+                while(j > 0 && j2 < mod_len)
                 {
-                    if(j == c1 || j == c8)
-                    {
-                        j2 += 3;
-                    }
-                    else if(j == c2)
-                    {
-                        j2 += 5;
-                    }
-                    else if(j == c3 || j == c4)
-                    {
-                        j2++;
-                    }
-                    else if(j == c5)
-                    {
-                        j2 += 2;
-                    }
-                    else
-                    {
-                        b = module[j2];
-                        j2++;
-                    }
+                    if(j == c1 || j == c8) j2 += 3;
+                    else if(j == c2) j2 += 5;
+                    else if(j == c3 || j == c4) j2++;
+                    else if(j == c5) j2 += 2;
+                    else { b = module[j2]; j2++; }
                     j--;
                 }
             }
@@ -991,6 +913,7 @@ unsigned long PT3_GetTime(unsigned char *module, unsigned long &Loop)
                 j = c1 = c2 = c3 = c4 = c5 = c8 = 0;
                 do
                 {
+                    if(j3 >= mod_len) break;
                     unsigned char val = module[j3];
                     if(val == 0xd0 || val == 0xc0 || (val >= 0x50 && val <= 0xaf))
                     {
@@ -998,84 +921,34 @@ unsigned long PT3_GetTime(unsigned char *module, unsigned long &Loop)
                         j3++;
                         break;
                     }
-                    else if(val == 0x10 || val >= 0xf0)
-                    {
-                        j3++;
-                    }
-                    else if(val >= 0xb2 && val <= 0xbf)
-                    {
-                        j3 += 2;
-                    }
-                    else if(val == 0xb1)
-                    {
-                        j3++;
-                        a33 = module[j3];
-                    }
-                    else if(val >= 0x11 && val <= 0x1f)
-                    {
-                        j3 += 3;
-                    }
+                    else if(val == 0x10 || val >= 0xf0) j3++;
+                    else if(val >= 0xb2 && val <= 0xbf) j3 += 2;
+                    else if(val == 0xb1) { j3++; if(j3 < mod_len) a33 = module[j3]; }
+                    else if(val >= 0x11 && val <= 0x1f) j3 += 3;
                     else
                     {
                         switch(val)
                         {
-                            case 1:
-                                j++;
-                                c1 = j;
-                                break;
-                            case 2:
-                                j++;
-                                c2 = j;
-                                break;
-                            case 3:
-                                j++;
-                                c3 = j;
-                                break;
-                            case 4:
-                                j++;
-                                c4 = j;
-                                break;
-                            case 5:
-                                j++;
-                                c5 = j;
-                                break;
-                            case 8:
-                                j++;
-                                c8 = j;
-                                break;
-                            case 9:
-                                j++;
-                                break;
-                            default:
-                                break;
+                            case 1: j++; c1 = j; break;
+                            case 2: j++; c2 = j; break;
+                            case 3: j++; c3 = j; break;
+                            case 4: j++; c4 = j; break;
+                            case 5: j++; c5 = j; break;
+                            case 8: j++; c8 = j; break;
+                            case 9: j++; break;
+                            default: break;
                         }
                     }
                     j3++;
                 }
                 while(true);
-                while(j > 0)
+                while(j > 0 && j3 < mod_len)
                 {
-                    if(j == c1 || j == c8)
-                    {
-                        j3 += 3;
-                    }
-                    else if(j == c2)
-                    {
-                        j3 += 5;
-                    }
-                    else if(j == c3 || j == c4)
-                    {
-                        j3++;
-                    }
-                    else if(j == c5)
-                    {
-                        j3 += 2;
-                    }
-                    else
-                    {
-                        b = module[j3];
-                        j3++;
-                    }
+                    if(j == c1 || j == c8) j3 += 3;
+                    else if(j == c2) j3 += 5;
+                    else if(j == c3 || j == c4) j3++;
+                    else if(j == c5) j3 += 2;
+                    else { b = module[j3]; j3++; }
                     j--;
                 }
             }
@@ -1091,19 +964,23 @@ void PT3_GetInfo(AYSongInfo &info)
 {
     unsigned char *module = info.file_data;
     unsigned long loop = 0;
-    unsigned long length = PT3_GetTime(module, loop);
+    unsigned long length = PT3_GetTime(module, info.module_len, loop);
     info.Length = length;
     info.Loop = loop;
-    unsigned char *ptr = PT3_FindSig(module + 0x63, info.module_len - 0x63);
-    if((unsigned long)ptr > 0)
+    if(!info.no_internal_ts && info.module_len > 0x63)
     {
-        length = PT3_GetTime(ptr, loop);
-        if(length > info.Length)
-            info.Length = length;
-        if(loop < info.Loop)
-            info.Loop = loop;
+        unsigned char *ptr2 = PT3_FindSig(module + 0x63, info.module_len - 0x63);
+        if((unsigned long)ptr2 > 0)
+        {
+            unsigned long sub_len = info.module_len - (unsigned long)(ptr2 - module);
+            length = PT3_GetTime(ptr2, sub_len, loop);
+            if(length > info.Length)
+                info.Length = length;
+            if(loop < info.Loop)
+                info.Loop = loop;
+        }
     }
-    ptr = module + 0x1e;
+    unsigned char *ptr = module + 0x1e;
     info.Name = ay_sys_getstr(ptr, 32);
     ptr = module + 0x42;
     info.Author = ay_sys_getstr(ptr, 32);

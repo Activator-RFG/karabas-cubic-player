@@ -58,6 +58,16 @@ int sqt_start(const play_src_t *src, uint32_t size, play_progress_t progress);
 int stp_start(const play_src_t *src, uint32_t size, play_progress_t progress);
 int vtx_start(const play_src_t *src, uint32_t size, play_progress_t progress);
 int psg_start(const play_src_t *src, uint32_t size, play_progress_t progress);
+int vt2_start(const play_src_t *src, uint32_t size, play_progress_t progress);
+int ftc_start(const play_src_t *src, uint32_t size, play_progress_t progress);
+int gtr_start(const play_src_t *src, uint32_t size, play_progress_t progress);
+int st3_start(const play_src_t *src, uint32_t size, play_progress_t progress);
+int fym_start(const play_src_t *src, uint32_t size, play_progress_t progress);
+int st1_start(const play_src_t *src, uint32_t size, play_progress_t progress);
+int ayc_start(const play_src_t *src, uint32_t size, play_progress_t progress);
+int ay_start_pair(int fmt0, const uint8_t *d0, uint32_t sz0,
+                  int fmt1, const uint8_t *d1, uint32_t sz1,
+                  uint32_t file_size, const char *title_ovr);
 void pt3_service(void);
 int pt3_active(void);
 void pt3_stop(void);
@@ -90,6 +100,7 @@ int fpga_pattern_dump(fmt_pat_cell_t *dst, int max_rows, int ch_off, int max_ch)
 int fpga_inst_name(int idx1, char *dst, int cap);
 int fpga_chan_state(fmt_chan_state_t *out, int max_ch);
 int fpga_chan_scope(int ch, int16_t *dst, int n);
-int fpga_tracker_mixer_kind(void); // 0=N/A, 1=SW CPU, 2=HW FPGA
+int fpga_tracker_mixer_kind(void);
+int fpga_subsong(int delta, int *cur1, int *total); // 0=N/A, 1=SW CPU, 2=HW FPGA
 
 extern const play_engine_t fpga_engine;

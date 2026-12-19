@@ -144,3 +144,4 @@ int fmt_volume(void);
 int fmt_set_volume(int v);
 int fmt_pause(int on);
 int fmt_seek(int32_t delta_s);
+int fmt_subsong(int delta, int *cur1, int *total);

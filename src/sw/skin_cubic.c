@@ -119,7 +119,7 @@ static int8_t prev_bidir_r[MAX_CH + MAX_INS + 2];
 static int vu_l_disp = 0, vu_r_disp = 0;
 static int last_now = -1;
 static int last_loading = 0;
-static char last_title[64];
+static char last_title[128];
 static int last_top = -1, last_sel = -1;
 static char last_path[128];
 static uint32_t marq_t0 = 0;
@@ -535,14 +535,31 @@ static uint8_t ocp_file_color(const char *name) {
       str_ieq(dot, ".xmf")) return C_GRN;
   if (str_ieq(dot, ".sid")) return C_LRED;
   if (str_ieq(dot, ".pt3") || str_ieq(dot, ".pt2") || str_ieq(dot, ".stc") ||
+      str_ieq(dot, ".pt1") || str_ieq(dot, ".asc") ||
       str_ieq(dot, ".sqt") || str_ieq(dot, ".psc") || str_ieq(dot, ".stp") ||
       str_ieq(dot, ".vtx") || str_ieq(dot, ".psg") || str_ieq(dot, ".ym") ||
-      str_ieq(dot, ".ay"))  return C_CYN;
-  if (str_ieq(dot, ".vgm") || str_ieq(dot, ".vgz") ||
+      str_ieq(dot, ".vt2") || str_ieq(dot, ".txt") || str_ieq(dot, ".ftc") ||
+      str_ieq(dot, ".gtr") || str_ieq(dot, ".st3") || str_ieq(dot, ".fym") ||
+      str_ieq(dot, ".ts")  || str_ieq(dot, ".mtc") || str_ieq(dot, ".ay") ||
+      str_ieq(dot, ".daw")) return C_CYN;
+  if (str_ieq(dot, ".tfc") || str_ieq(dot, ".tfd") || str_ieq(dot, ".tfm") ||
+      str_ieq(dot, ".tf0") || str_ieq(dot, ".tfe")) return C_LCYN;
+  if (str_ieq(dot, ".cop") || str_ieq(dot, ".fur") || str_ieq(dot, ".dmf")) return C_LGRN;
+  if (str_ieq(dot, ".ahx") || str_ieq(dot, ".hvl")) return C_GRN;
+  if (str_ieq(dot, ".nsf") || str_ieq(dot, ".nsfe") || str_ieq(dot, ".spc") ||
+      str_ieq(dot, ".gbs") || str_ieq(dot, ".sap")  || str_ieq(dot, ".hes") ||
+      str_ieq(dot, ".kss") || str_ieq(dot, ".gym")  || str_ieq(dot, ".mdx") ||
+      str_ieq(dot, ".sndh") || str_ieq(dot, ".sc68") || str_ieq(dot, ".fc") ||
+      str_ieq(dot, ".fc13") || str_ieq(dot, ".fc14") || str_ieq(dot, ".smod") ||
+      str_ieq(dot, ".bp")   || str_ieq(dot, ".bp3")  || str_ieq(dot, ".tfmx") ||
+      str_ieq(dot, ".mdat")) return C_LBLU;
+  if (str_ieq(dot, ".vgm") || str_ieq(dot, ".vgz") || str_ieq(dot, ".s98") ||
       str_ieq(dot, ".dro") || str_ieq(dot, ".raw") || str_ieq(dot, ".wlf") ||
       str_ieq(dot, ".cmf") || str_ieq(dot, ".hsc") || str_ieq(dot, ".rad") ||
-      str_ieq(dot, ".amd") || str_ieq(dot, ".sa2") || str_ieq(dot, ".lds")) return C_YEL;
-  if (str_ieq(dot, ".mid") || str_ieq(dot, ".midi") || str_ieq(dot, ".rmi")) return C_LRED;
+      str_ieq(dot, ".amd") || str_ieq(dot, ".sa2") || str_ieq(dot, ".sat") ||
+      str_ieq(dot, ".lds") || str_ieq(dot, ".d00") || str_ieq(dot, ".a2m")) return C_YEL;
+  if (str_ieq(dot, ".mid") || str_ieq(dot, ".midi") || str_ieq(dot, ".rmi") ||
+      str_ieq(dot, ".mus") || str_ieq(dot, ".xmi")) return C_LRED;
   if (str_ieq(dot, ".sf2")) return C_LMAG;
   if (str_ieq(dot, ".rom")) return C_LCYN;
   if (str_ieq(dot, ".wav") || str_ieq(dot, ".mp3") || str_ieq(dot, ".flac") || str_ieq(dot, ".ogg")) return C_WHT;
@@ -1053,7 +1070,7 @@ static void draw_footer(const player_view_t *v) {
   cp_putc(0, FOOT_ROW, ' ', C_LGRAY, C_BLU);
   cp_putn(1, FOOT_ROW, v->status ? v->status : "", 40, C_WHT, C_BLU);
   cp_putn(41, FOOT_ROW, v->mix ? v->mix : "", 20, C_LCYN, C_BLU);
-  cp_putn(61, FOOT_ROW, " F1:Help Enter:Play Bksp:Up F12:Rst ", 39, C_LGRAY, C_BLU);
+  cp_putn(61, FOOT_ROW, " F1:Help [/]:Sub Bksp:Up F12:Rst ", 39, C_LGRAY, C_BLU);
 }
 
 static void clear_area(void) {
@@ -1952,12 +1969,43 @@ static void draw_wurfel(const player_view_t *v, int full) {
 
 // ---- Skin callbacks ----
 
-static void draw_setup(const player_view_t *v, int full) {
-  if (full) {
-    if (!area_precleared) px_fill(0, AREA_Y, FB_W, AREA_H, C_BLK);
-    for (int r = AREA_ROW; r < FOOT_ROW; r++)
-      for (int c = 0; c < COLS; c++) scr_cells[cbank][r][c] = 0;
+static int last_setup_voices = -1;
+
+static void draw_setup_sf2_info(const player_view_t *v, int y) {
+  char sb[80];
+  if (v->sf2_loaded) {
+    char *q = str_cpy(sb, "LOADED  ");
+    q = u2s(q, v->sf2_size >> 10, 0);
+    q = str_cpy(q, " KB  |  ");
+    q = u2s(q, (uint32_t)v->sf2_presets, 0);
+    q = str_cpy(q, " presets  |  ");
+    q = u2s(q, (uint32_t)v->sf2_samples, 0);
+    q = str_cpy(q, " samples  |  voices ");
+    q = u2s(q, (uint32_t)v->sf2_voices, 0);
+    str_cpy(q, "/32");
+    cp_putn(22, y, sb, 74, C_LGRN, C_BLK);
+    last_setup_voices = v->sf2_voices;
+  } else if (v->sf2_path && v->sf2_path[0]) {
+    cp_putn(22, y, "saved (will auto-load into SDRAM on next MIDI track)", 74, C_YEL, C_BLK);
+    last_setup_voices = -1;
+  } else {
+    cp_putn(22, y, "not loaded", 74, C_DGRAY, C_BLK);
+    last_setup_voices = -1;
   }
+}
+
+static void draw_setup(const player_view_t *v, int full) {
+  // On 30 Hz live update, never erase/redraw the static F2 menu on the visible front buffer;
+  // only refresh the single SF2 active-voice counter line if it actually changed.
+  if (!full) {
+    if (v->sf2_loaded && v->sf2_voices != last_setup_voices) {
+      draw_setup_sf2_info(v, AREA_ROW + 6);
+    }
+    return;
+  }
+  if (!area_precleared) px_fill(0, AREA_Y, FB_W, AREA_H, C_BLK);
+  for (int r = AREA_ROW; r < FOOT_ROW; r++)
+    for (int c = 0; c < COLS; c++) scr_cells[cbank][r][c] = 0;
 
   int y = AREA_ROW + 1;
   // Item 0: MIDI Synth selector
@@ -1993,25 +2041,10 @@ static void draw_setup(const player_view_t *v, int full) {
   y++;
 
   cp_puts(3, y, "SF2 Bank Info   :", C_LBLU, C_BLK);
-  char sb[80];
-  if (v->sf2_loaded) {
-    char *q = str_cpy(sb, "LOADED  ");
-    q = u2s(q, v->sf2_size >> 10, 0);
-    q = str_cpy(q, " KB  |  ");
-    q = u2s(q, (uint32_t)v->sf2_presets, 0);
-    q = str_cpy(q, " presets  |  ");
-    q = u2s(q, (uint32_t)v->sf2_samples, 0);
-    q = str_cpy(q, " samples  |  voices ");
-    q = u2s(q, (uint32_t)v->sf2_voices, 0);
-    str_cpy(q, "/32");
-    cp_putn(22, y, sb, 74, C_LGRN, C_BLK);
-  } else if (v->sf2_path && v->sf2_path[0]) {
-    cp_putn(22, y, "saved (will auto-load into SDRAM on next MIDI track)", 74, C_YEL, C_BLK);
-  } else {
-    cp_putn(22, y, "not loaded", 74, C_DGRAY, C_BLK);
-  }
+  draw_setup_sf2_info(v, y);
   y++;
 
+  char sb[80];
   cp_puts(3, y, "OPL4 YRW801 ROM :", C_LBLU, C_BLK);
   if (v->opl4_rom_loaded) {
     char *q = str_cpy(sb, "LOADED (2048 KB SDRAM)  ");
@@ -2091,6 +2124,7 @@ static void draw_help(const player_view_t *v, int full) {
     { "Enter       ", "Open dir / Play / Next track" },
     { "Backspace   ", "Go to parent directory" },
     { "Space       ", "Pause / Resume playback" },
+    { "[ / ] , / . ", "Prev / Next subsong (multi-song)" },
     { "Esc         ", "Stop playback / Close overlay" },
     { "-  /  = (+) ", "Volume Down / Up (0..64)" },
     { "F1  /  H    ", "Toggle this Help screen" },
@@ -2113,6 +2147,7 @@ static void draw_help(const player_view_t *v, int full) {
     { "Enter (.sf2)", "Load SoundFont 2 bank for MIDI" },
     { "Enter (.rom)", "Load YRW801 ROM for OPL4 VGM" },
     { "Enter (play)", "Advance to next track in dir" },
+    { "[ / ] sub   ", "NSF/GBS/SAP/HES/KSS/AHX/SID/SNDH/XMI/D00" },
   };
   for (unsigned i = 0; i < sizeof(left_keys) / sizeof(left_keys[0]); i++) {
     cp_puts(3,  y, left_keys[i].k,  C_WHT,   C_BLK);
@@ -2125,7 +2160,7 @@ static void draw_help(const player_view_t *v, int full) {
   // Section 2: Supported Formats
   y++;
   cp_fill_cells(2, y, 96, 0xC4, C_BLU, C_BLK);
-  cp_puts(4, y, " Supported Audio Formats (67 extensions + playlists & banks) ", C_YEL, C_BLK);
+  cp_puts(4, y, " Supported Audio Formats (126 extensions + playlists & banks) ", C_YEL, C_BLK);
   y += 2;
 
   static const struct { const char *cat; uint8_t col; const char *l1; const char *l2; const char *l3; } fmts[] = {
@@ -2138,19 +2173,20 @@ static void draw_help(const player_view_t *v, int full) {
       "OGG (Ogg Vorbis Tremor fixed-pt), WAV (PCM 8/16-bit mono/stereo)",
       NULL },
     { "General MIDI      :", C_LMAG,
-      "MID, MIDI, RMI  (dual engine: onboard SAM2695 hardware OR 32-voice SF2",
-      "SoundFont on FPGA HW Mixer; switch live via F2 Setup or Menu+Esc OSD)",
+      "MID, MIDI, RMI, MUS (Doom/DMX), XMI (Miles multi-subsong) via SAM2695",
+      "hardware synth OR 32-voice SF2 SoundFont on FPGA HW Mixer (F2 / Menu+Esc)",
       NULL },
     { "AdLib / OPL3 (HW) :", C_YEL,
-      "DRO, RAW, WLF, CMF, HSC, RAD, AMD, SA2, LDS (FPGA 18-ch 4-op OPL3)",
+      "DRO, RAW, WLF, CMF, HSC, RAD, AMD, SA2, SAT, LDS, D00 (EdLib), A2M (AT2)",
       NULL, NULL },
-    { "VGM / Chiptunes   :", C_LBLU,
-      "VGM, VGZ  (HW OPL2/OPL3, OPL4 + YRW801 ROM, YM2612, OPN, AY, SN76489,",
-      "SCC, GameBoy, NES APU, HuC6280, YM2413 OPLL)",
-      NULL },
-    { "AY / YM (HW FPGA) :", C_CYN,
-      "PT3, PT2, PT1, STC, ASC, PSC, SQT, STP, VTX, PSG, YM (incl. LHA YM5/6)",
-      NULL, NULL },
+    { "VGM / Consoles    :", C_LBLU,
+      "VGM, VGZ, S98, FUR, DMF | Consoles: NSF/NSFE, SPC, GBS, SAP, HES, KSS, GYM",
+      "Amiga Synth: AHX, HVL, FC/FC13/FC14/SMOD, BP/BP3 (SoundMon), TFMX/MDAT",
+      "68k Computers: MDX (Sharp X68000), SNDH & SC68 (Atari ST/STE 68000+YM)" },
+    { "AY / TFM / ZX DAC :", C_CYN,
+      "PT3/2/1, VT2/TXT, STC/ST1/ST3, ASC, PSC, SQT, STP, FTC, GTR, AY (Z80+Beeper)",
+      "VTX, PSG, YM, FYM, AYC, TS, MTC, DAW (ZX Next 3xAY) | TFM | COP SAA",
+      "ZX Digital: CHI, DMM, DST, PDT, SQD, STR, ET1 (3/4-ch sample trackers)" },
     { "Commodore 64 (HW) :", C_LRED,
       "SID  (PSID / RSID via 6502 CPU core + hardware RTL SID 8580)",
       NULL, NULL },
@@ -2207,7 +2243,7 @@ static void check_track_change(const player_view_t *v) {
     return;
   }
   const char *t = v->title ? v->title : "";
-  int title_changed = (last_now != 1 || strcmp(t, last_title) != 0);
+  int title_changed = (last_now != 1 || strncmp(t, last_title, sizeof(last_title) - 1) != 0);
   int finished_loading = (last_loading && !v->loading);
   if (title_changed || finished_loading) {
     reset_track_state();

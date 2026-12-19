@@ -1,6 +1,7 @@
 // Multi-format AdLib / OPL2 / OPL3 music engine for Karabas Go (Hardware OPL3 in FPGA + SW fallback)
 // Supports: DRO (v1/v2), RAW (Rdos), IMF/WLF (id Software), CMF (Creative), HSC, RAD (v1/v1.1),
-//           AMD (AMUSIC), SA2 (Surprise! AdLib Tracker 2), LDS (Loudness / Tyrian).
+//           AMD (AMUSIC), SA2/SAT (Surprise! AdLib Tracker v1..v9), LDS (Tyrian),
+//           D00 (EdLib / JCH v0..v4 + subsongs), A2M (AdLib Tracker II v1..v14).
 #pragma once
 #include <stdint.h>
 #include "fmt.h"
@@ -16,7 +17,10 @@ enum {
   ADLIB_RAD,
   ADLIB_AMD,
   ADLIB_SA2,
-  ADLIB_LDS
+  ADLIB_SAT,
+  ADLIB_LDS,
+  ADLIB_D00,
+  ADLIB_A2M
 };
 
 int  adlib_fpga_start(const play_src_t *src, uint32_t size, int hint, play_progress_t progress);
@@ -24,6 +28,7 @@ void adlib_fpga_service(void);
 void adlib_fpga_stop(void);
 int  adlib_fpga_active(void);
 int  adlib_fpga_finished(void);
+int  adlib_fpga_subsong(int delta, int *cur1, int *total);
 const char *adlib_fpga_error(void);
 const char *adlib_fpga_title(void);
 int  adlib_fpga_position(uint32_t *cur, uint32_t *total);

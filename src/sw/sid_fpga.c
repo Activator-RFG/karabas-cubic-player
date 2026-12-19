@@ -44,6 +44,7 @@ typedef struct {
   uint16_t init_addr;
   uint16_t play_addr;
   uint16_t songs;
+  uint16_t cur_song;
   uint16_t speed;
   uint16_t flags;
   
@@ -88,6 +89,8 @@ static void sid_set_warn(const char *w) {
   for (; w && w[i] && i < (int) sizeof(sid.warn) - 1; i++) sid.warn[i] = w[i];
   sid.warn[i] = 0;
 }
+
+static int sid_req_song = -1;
 
 static void sid_error(const char *s) {
   int i = 0;
@@ -270,6 +273,8 @@ int sid_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progres
   uint16_t flags      = (version >= 2 && size >= 0x78) ? rd16be(data + 0x76) : 0;
 
   if (start_song < 1) start_song = 1;
+  if (sid_req_song >= 1 && sid_req_song <= (int)(songs ? songs : 1)) start_song = (uint16_t)sid_req_song;
+  sid.cur_song = start_song;
   if (version < 1 || version > 4) {
     sid_error("unsupported PSID version");
     return -1;
@@ -590,7 +595,7 @@ void sid_fpga_info(fmt_info_t *o) {
   if (!o) return;
   o->channels = 3;
   o->samples = 0;
-  o->order = 0;
+  o->order = sid.cur_song > 0 ? (sid.cur_song - 1) : 0;
   o->pattern = 0;
   o->row = 0;
   o->song_len = sid.songs;
@@ -632,4 +637,28 @@ int sid_fpga_pause(int on) {
   if (sid.paused) MMIO(0xcc) = 0;
   else if (sid.active) { sid.last_us = R_US; sid.time_acc = 0; sid_hw_on(); }
   return sid.paused;
+}
+
+int sid_fpga_subsong(int delta, int *cur1, int *total) {
+  if (!sid.active || !sid.data || sid.songs <= 1) return 0;
+  int tot = (int)sid.songs;
+  int cur = (int)(sid.cur_song >= 1 ? sid.cur_song : 1);
+  if (delta == 0) {
+    if (cur1) *cur1 = cur;
+    if (total) *total = tot;
+    return 1;
+  }
+  int nxt = ((cur - 1 + delta) % tot);
+  if (nxt < 0) nxt += tot;
+  nxt += 1;
+  play_src_t ms;
+  ms.f = NULL;
+  ms.mem = sid.data;
+  sid_req_song = nxt;
+  int rc = sid_fpga_start(&ms, sid.size, NULL);
+  sid_req_song = -1;
+  if (rc != 0) return 0;
+  if (cur1) *cur1 = (int)sid.cur_song;
+  if (total) *total = (int)sid.songs;
+  return 1;
 }
