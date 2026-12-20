@@ -11,3 +11,8 @@ typedef struct {
 
 // n bytes at off into buf; *got the count done; 0 ok
 int src_read(play_src_t *s, uint32_t off, void *buf, uint32_t n, UINT *got);
+
+// Cancel a load: between begin and end, src_read polls poll() and, once it returns nonzero,
+// fails every read. end returns 1 when the load was cancelled.
+void src_cancel_begin(int (*poll)(void));
+int src_cancel_end(void);

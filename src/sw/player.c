@@ -419,10 +419,22 @@ static void progress(uint32_t done, uint32_t total) {
   }
 }
 
+// A short press must not be missed while the skip loop is busy starting engines.
+static int esc_down(void) {
+  uint32_t k0 = R_KBD0, k1 = R_KBD1;
+  uint8_t keys[6] = { (uint8_t) (k0 >> 8), (uint8_t) (k0 >> 16), (uint8_t) (k0 >> 24),
+                      (uint8_t) k1, (uint8_t) (k1 >> 8), (uint8_t) (k1 >> 16) };
+  for (int i = 0; i < 6; i++) if (keys[i] == K_ESC) return 1;
+  return 0;
+}
+
+static int load_cancelled;   /* the last play_file() was stopped by Esc */
+
 // Start one track by its absolute path (the caller sets play_ctx). 1 when it plays.
 static int play_file(const char *full, const char *name, uint32_t size) {
   const fmt_module_t *m = fmt_by_ext(name);
   if (!m) { status("no player for this format"); draw_view(); return 0; }
+  load_cancelled = 0;
   FIL f;
   if (fs_open(full, &f) != 0) { status("can't open the file"); draw_view(); return 0; }
   uint32_t file_size = size ? size : (uint32_t) f_size(&f);
@@ -434,9 +446,19 @@ static int play_file(const char *full, const char *name, uint32_t size) {
   play_src_t src = { &f, NULL };
   playing_sd1 = 0;
   { char *q = str_cpy(loading_path, full); (void) q; }
+  src_cancel_begin(esc_down);          /* Esc aborts the load: the module's reads fail */
   int rc = m->play(&src, file_size, progress);
+  load_cancelled = src_cancel_end() || esc_down();
   loading_path[0] = 0;
   f_close(&f);
+  if (load_cancelled) {
+    /* Esc after the last read (while the module was parsing): drop what it started */
+    if (rc == 0) fmt_stop();
+    np_on = 0;
+    status("loading cancelled");
+    update_view();
+    return 0;
+  }
   if (rc == 0) {
     { char *q = str_cpy(cur_path, full); (void) q; }
     playing = 1;
@@ -534,15 +556,6 @@ static void set_hw_mixer_ui(int new_hw) {
   draw_view();
 }
 
-// A short press must not be missed while the skip loop is busy starting engines.
-static int esc_down(void) {
-  uint32_t k0 = R_KBD0, k1 = R_KBD1;
-  uint8_t keys[6] = { (uint8_t) (k0 >> 8), (uint8_t) (k0 >> 16), (uint8_t) (k0 >> 24),
-                      (uint8_t) k1, (uint8_t) (k1 >> 8), (uint8_t) (k1 >> 16) };
-  for (int i = 0; i < 6; i++) if (keys[i] == K_ESC) return 1;
-  return 0;
-}
-
 // The next file of the SD2 list (the current directory) that actually plays. Files that the
 // registry does not know and files whose engine refuses to start are skipped, one after another;
 // Esc interrupts the search and the end of the list stops it. It does not wrap.
@@ -561,6 +574,7 @@ static int next_track(void) {
         if (br.sel >= br.top + ROWS) br.top = br.sel - ROWS + 1;
       }
       if (play_file(pe[i].path, pe[i].name, pe[i].size)) return 1;
+      if (load_cancelled) return -1;
     }
     return 0;
   }
@@ -572,6 +586,7 @@ static int next_track(void) {
     if (br.sel < br.top) br.top = br.sel;
     if (br.sel >= br.top + ROWS) br.top = br.sel - ROWS + 1;
     if (play_selected()) return 1;
+    if (load_cancelled) return -1;
   }
   return 0;
 }
