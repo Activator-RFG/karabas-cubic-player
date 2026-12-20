@@ -18,6 +18,7 @@
 #include "fpga.h"
 #include "plog.h"
 #include "src.h"
+#include "resume.h"
 #include "fur_fpga.h"
 #include "audio.h"
 #include "player_info.h"
@@ -60,6 +61,13 @@ static int pl_cur = -1;
 static uint32_t pl_edit_t, pl_clear_t;
 static uint32_t pl_gen;
 static int pl_save_failed;
+/* Autoplay (F2 setup, kept in resume.c on SD2): while it is on, the position is stored once a My
+ * Playlist track has played 5 s and the visualization 3 s after the last mode key (fast skipping
+ * or mode flipping writes nothing) */
+static int autoplay;
+static int resume_due, vis_due;
+static uint32_t resume_t0, vis_t0;
+static int autoplay_on(void) { return autoplay; }
 static int pl_fs_changed;     /* a save wrote SD2: the directory list is re-read on the way back */
 
 static int np_on;
@@ -76,6 +84,7 @@ static int osd_mixer_raw = -1;
 static int help_open = 0;
 static int setup_open = 0;
 static int setup_sel = 0;
+#define SETUP_FIXED 3   /* MIDI Synth, Tracker Mixer, Autoplay; then the .sf2 / .rom files */
 #define SETUP_MAX_SF2 12
 #define SETUP_MAX_ROM 8
 static char setup_sf2_list[SETUP_MAX_SF2][96];
@@ -199,7 +208,8 @@ static void view_fill(int audio) {
   V.setup_sel = setup_sel;
   V.setup_nsf2 = setup_nsf2;
   V.setup_nrom = setup_nrom;
-  V.setup_nslots = 2 + setup_nsf2 + setup_nrom;
+  V.setup_nslots = SETUP_FIXED + setup_nsf2 + setup_nrom;
+  V.autoplay = autoplay;
   V.setup_sf2_list = setup_sf2_list;
   V.setup_rom_list = setup_rom_list;
   V.hw_mixer_mode = audio_hw_mixer_enabled();
@@ -295,7 +305,7 @@ static void setup_scan_banks(void) {
   for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
     setup_scan_dir(dirs[i]);
   }
-  int total = 2 + setup_nsf2 + setup_nrom;
+  int total = SETUP_FIXED + setup_nsf2 + setup_nrom;
   if (setup_sel >= total) setup_sel = 0;
 }
 
@@ -474,6 +484,8 @@ static int play_file(const char *full, const char *name, uint32_t size) {
     audio_reset_stats();
     mix_t0 = R_US; mix_w0 = audio_written(); mix_msg[0] = 0;
     playing_status(m, 0, name);
+    resume_due = play_ctx == PLAY_CTX_USER;
+    resume_t0 = R_US;
   } else {
     np_on = 0;
     status(m->error ? m->error() : fmt_error());
@@ -788,6 +800,7 @@ static void pl_leave_view(void) {
   pl_fs_changed = 0;
 }
 
+static void pl_show_view(void);
 static void pl_toggle_view(void) {
   if (br.user) {
     pl_leave_view();
@@ -803,6 +816,11 @@ static void pl_toggle_view(void) {
   } else if (!pl_load()) {
     return;
   }
+  pl_show_view();
+}
+
+// Show the open .m3u in the panel.
+static void pl_show_view(void) {
   browser_user_open(&br, userpl_entries(), userpl_count(), userpl_file());
   pl_title();
   if (play_ctx == PLAY_CTX_USER && playing && pl_cur >= 0 && pl_cur < br.nent) br.sel = pl_cur;
@@ -883,7 +901,7 @@ static void key(key_ev_t *e) {
     return;
   }
   if (setup_open) {
-    int total = 2 + setup_nsf2 + setup_nrom;
+    int total = SETUP_FIXED + setup_nsf2 + setup_nrom;
     if (e->key == K_ESC) {
       setup_open = 0;
       draw_view();
@@ -911,8 +929,17 @@ static void key(key_ev_t *e) {
       } else if (setup_sel == 1) {
         set_hw_mixer_ui(!audio_hw_mixer_enabled());
         return;
+      } else if (setup_sel == 2) {
+        int on = !autoplay;
+        if (resume_save_opts(on ? RESUME_OPT_AUTOPLAY : 0) == 0) {
+          autoplay = on;
+          if (on && playing && play_ctx == PLAY_CTX_USER) { resume_due = 1; resume_t0 = R_US; }
+          status(on ? "Autoplay: on (My Playlist resumes at start)" : "Autoplay: off");
+        } else status("Autoplay: can't save on SD2");
+        draw_view();
+        return;
       } else if (e->key == K_ENTER || e->key == K_KPENTER) {
-        int idx = setup_sel - 2;
+        int idx = setup_sel - SETUP_FIXED;
         if (idx < setup_nsf2) {
           load_sf2_bank_ui(setup_sf2_list[idx]);
           return;
@@ -932,6 +959,7 @@ static void key(key_ev_t *e) {
     se.key = e->key;
     se.x = se.y = se.buttons = se.wheel = 0;
     if (skin_current()->event && skin_current()->event(&se)) {
+      if (skin_current()->vis_get) { vis_due = 1; vis_t0 = R_US; }
       update_view();
       return;
     }
@@ -1083,6 +1111,39 @@ static void detect_log_key(void) {
   log_enabled = seen;
 }
 
+// Autoplay at the start of the core: My Playlist from the track where it stopped, with the
+// visualization it had. Esc held at the start skips it (a track that hangs the core can't lock
+// you out), Esc during the load cancels it.
+static void autoplay_boot(void) {
+  resume_t rs;
+  if (sd2_err || !resume_get(&rs)) return;
+  autoplay = (rs.opts & RESUME_OPT_AUTOPLAY) != 0;
+  if (!autoplay || esc_down()) return;
+  if (!pl_load() || userpl_count() == 0) return;
+  const fs_entry_t *pe = userpl_entries();
+  int n = userpl_count(), start = 0;
+  uint32_t idx = rs.idx, th = rs.track_hash, vis = rs.vis;
+  if (rs.pl_hash && rs.pl_hash == resume_hash(userpl_file())) {
+    /* the index, unless the list was edited since: then the track by its path */
+    if (idx < (uint32_t) n && resume_hash(pe[idx].path) == th) start = (int) idx;
+    else {
+      start = idx < (uint32_t) n ? (int) idx : n - 1;
+      for (int i = 0; i < n; i++) if (resume_hash(pe[i].path) == th) { start = i; break; }
+    }
+  }
+  pl_show_view();
+  play_ctx = PLAY_CTX_USER;
+  pl_cur = start - 1;
+  int r = next_track();
+  if (r > 0) {
+    if (vis && skin_current()->vis_set) skin_current()->vis_set(vis);
+  } else {
+    play_ctx = PLAY_CTX_DIR;
+    status(r < 0 ? "autoplay cancelled" : "autoplay: nothing to play");
+  }
+  draw_view();
+}
+
 void player_run(void) {
   spi_div(2);
   spi_cs(0xF);
@@ -1135,6 +1196,7 @@ void player_run(void) {
   update_view();          // the live 200 ms refresh must keep the list
   return;
 #endif
+  autoplay_boot();
   uint32_t list_t = 0;
   for (;;) {
     // F12 is a recovery key. Check the raw keyboard report too, so a short press is not lost
@@ -1235,6 +1297,16 @@ void player_run(void) {
     if (userpl_dirty() && !pl_save_failed && (uint32_t) (R_US - pl_edit_t) >= 5000000u) {
       pl_save_now();
       update_list_view();
+    }
+    if (!autoplay_on()) resume_due = vis_due = 0;
+    if (resume_due && (uint32_t) (R_US - resume_t0) >= 5000000u) {
+      resume_due = 0;
+      if (playing && play_ctx == PLAY_CTX_USER && pl_cur >= 0 && pl_cur < userpl_count())
+        resume_save_pos(userpl_file(), (uint32_t) pl_cur, cur_path);
+    }
+    if (vis_due && (uint32_t) (R_US - vis_t0) >= 3000000u) {
+      vis_due = 0;
+      resume_save_vis(skin_current()->vis_get());
     }
     key_ev_t e;
     if (key_next(&e)) key(&e);

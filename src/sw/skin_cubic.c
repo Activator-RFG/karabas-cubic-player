@@ -2055,6 +2055,17 @@ static void draw_setup(const player_view_t *v, int full) {
                                   : "< SW CPU Mixer (Optimized, 48 kHz)    >",
           s1 ? C_WHT : (v->hw_mixer_mode ? C_LGRN : C_LCYN), bg1);
   cp_puts(74, y, "[M / Left / Right]", C_DGRAY, bg1);
+  y++;
+
+  // Item 2: Autoplay (My Playlist from the track where it stopped, with its visualization)
+  int s2 = (v->setup_sel == 2);
+  uint8_t bg2 = s2 ? C_BLU : C_BLK;
+  cp_fill_cells(2, y, 96, ' ', C_WHT, bg2);
+  cp_puts(3, y, "Autoplay at start :", s2 ? C_YEL : C_LCYN, bg2);
+  cp_puts(24, y, v->autoplay ? "< On: resume My Playlist + visual mode >"
+                             : "< Off                                  >",
+          s2 ? C_WHT : (v->autoplay ? C_LGRN : C_LGRAY), bg2);
+  cp_puts(74, y, "[Left/Right/Enter]", C_DGRAY, bg2);
   y += 2;
 
   // Status block: Active SF2 bank + OPL4 ROM
@@ -2096,7 +2107,7 @@ static void draw_setup(const player_view_t *v, int full) {
     y++;
   } else {
     for (int i = 0; i < v->setup_nsf2 && y < FOOT_ROW - 12; i++) {
-      int sel = (v->setup_sel == 2 + i);
+      int sel = (v->setup_sel == 3 + i);
       int act = (v->sf2_path && str_eq(v->sf2_path, v->setup_sf2_list[i]));
       uint8_t bg = sel ? C_BLU : C_BLK;
       cp_fill_cells(2, y, 96, ' ', C_WHT, bg);
@@ -2116,7 +2127,7 @@ static void draw_setup(const player_view_t *v, int full) {
     y++;
   } else {
     for (int i = 0; i < v->setup_nrom && y < FOOT_ROW - 3; i++) {
-      int sel = (v->setup_sel == 2 + v->setup_nsf2 + i);
+      int sel = (v->setup_sel == 3 + v->setup_nsf2 + i);
       int act = (v->opl4_rom_path && str_eq(v->opl4_rom_path, v->setup_rom_list[i]));
       uint8_t bg = sel ? C_BLU : C_BLK;
       cp_fill_cells(2, y, 96, ' ', C_WHT, bg);
@@ -2126,7 +2137,7 @@ static void draw_setup(const player_view_t *v, int full) {
     }
   }
 
-  cp_putn(3, FOOT_ROW - 2, "Tip: Press M anytime to A/B switch HW/SW mixer; Menu+Esc OSD also toggles Vol/MIDI/Mixer.", 94, C_DGRAY, C_BLK);
+  cp_putn(3, FOOT_ROW - 2, "Tip: M switches HW/SW mixer anytime; Esc held while the core starts skips Autoplay.", 94, C_DGRAY, C_BLK);
 }
 
 static void draw_help(const player_view_t *v, int full) {
@@ -2445,6 +2456,30 @@ static int cubic_init(void) {
 
 static int cubic_list_rows(void) { return FILE_LIST_ROWS; }
 
+/* The visualization (mode and its toggles), packed for the resume record:
+ * bits 0-3 mode, 4 chan_short, 5-6 dots_style, 7 graph_mode, 8 scope_mode, 9 phase_mode,
+ * 10-11 graph_pal, 31 set (0 = nothing stored). */
+static uint32_t cubic_vis_get(void) {
+  return 0x80000000u | (uint32_t) cur_mode | (uint32_t) chan_short << 4 | (uint32_t) dots_style << 5 |
+         (uint32_t) graph_mode << 7 | (uint32_t) scope_mode << 8 | (uint32_t) phase_mode << 9 |
+         (uint32_t) graph_pal << 10;
+}
+
+static void cubic_vis_set(uint32_t v) {
+  if (!(v & 0x80000000u)) return;
+  int m = (int) (v & 15u), ds = (int) ((v >> 5) & 3u);
+  if (m >= MODE_COUNT || ds > 2) return;
+  cur_mode = m;
+  chan_short = (int) ((v >> 4) & 1u);
+  dots_style = ds;
+  graph_mode = (int) ((v >> 7) & 1u);
+  scope_mode = (int) ((v >> 8) & 1u);
+  phase_mode = (int) ((v >> 9) & 1u);
+  graph_pal = (int) ((v >> 10) & 3u);
+  trk_ch_off = 0;
+  mode_dirty = 1;
+}
+
 const ui_skin_t skin_cubic = {
   "cubic",
   cubic_init,
@@ -2454,5 +2489,7 @@ const ui_skin_t skin_cubic = {
   cubic_list,
   cubic_event,
   NULL,
-  cubic_list_rows
+  cubic_list_rows,
+  cubic_vis_get,
+  cubic_vis_set
 };

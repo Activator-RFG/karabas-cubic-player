@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include "fs.h"
 #include "sd.h"
+#include "diskio.h"
 #include "diskio_guard.h"
 
 static FATFS fs;
@@ -269,6 +270,66 @@ out:
     rc = FS_SAVE_LOCKED;       // the card failed a write: that is the news, whatever step it was
   }
   return rc;
+}
+
+/* ---- in-place slots: a small file whose sectors are rewritten where they are ----
+ * fs_slots_open() finds the sectors of an existing file of FS_SLOT_N * 512 bytes (made once,
+ * through fs_save_file, when missing) and checks that the card returns the same bytes at those
+ * sectors as FatFs does through the file. fs_slot_write() then rewrites one such sector straight
+ * on the card: the FAT, the directory entry and every other sector stay untouched, and the guard
+ * window is that one sector. A power cut can only tear the slot being written. */
+int fs_slots_open(const char *path, LBA_t *lba) {
+  static FIL f;
+  static FILINFO fi;
+  static uint8_t a[512], b[512];
+  char p[FS_PATH_MAX + 3];
+  if ((int) strlen(path) + 8 > FS_PATH_MAX) return FS_SAVE_PATH;
+  if (fs_mount() != 0) return FS_SAVE_MOUNT;
+  LBA_t lo[DISK_GUARD_RANGES], hi[DISK_GUARD_RANGES];
+  int nr = save_ranges(lo, hi);
+  if (nr < 0) return FS_SAVE_FSTYPE;
+  full(path, p, sizeof(p));
+  FRESULT r = f_stat(p, &fi);
+  if (r == FR_NO_FILE) {
+    static uint8_t zero[FS_SLOT_N * 512];
+    int rc = fs_save_file(path, zero, sizeof(zero), NULL);
+    if (rc != FS_SAVE_OK) return rc;
+    r = f_stat(p, &fi);
+  }
+  if (r != FR_OK) return FS_SAVE_NODIR;
+  if (fi.fattrib & (AM_DIR | AM_RDO)) return FS_SAVE_READONLY;
+  if (fi.fsize != FS_SLOT_N * 512u) return FS_SAVE_VERIFY;    /* not ours: never touch it */
+  if (f_open(&f, p, FA_READ) != FR_OK) return FS_SAVE_VERIFY;
+  int rc = FS_SAVE_OK;
+  for (int i = 0; i < FS_SLOT_N && rc == FS_SAVE_OK; i++) {
+    UINT br = 0;
+    /* one byte through the sector buffer of the FIL: FatFs leaves its sector number in f.sect */
+    if (f_lseek(&f, (FSIZE_t) i * 512) != FR_OK || f_read(&f, a, 1, &br) != FR_OK || br != 1) { rc = FS_SAVE_VERIFY; break; }
+    lba[i] = f.sect;
+    if (lba[i] < lo[nr - 1] || lba[i] >= hi[nr - 1]) { rc = FS_SAVE_VERIFY; break; }  /* data area only */
+    for (int j = 0; j < i; j++) if (lba[j] == lba[i]) rc = FS_SAVE_VERIFY;
+    if (f_lseek(&f, (FSIZE_t) i * 512) != FR_OK || f_read(&f, a, 512, &br) != FR_OK || br != 512) { rc = FS_SAVE_VERIFY; break; }
+    if (disk_read(0, b, lba[i], 1) != RES_OK || memcmp(a, b, 512) != 0) rc = FS_SAVE_VERIFY;
+  }
+  f_close(&f);
+  return rc;
+}
+
+int fs_slot_read(LBA_t lba, void *buf) {
+  if (!mounted) return FS_SAVE_MOUNT;
+  return disk_read(0, (BYTE *) buf, lba, 1) == RES_OK ? FS_SAVE_OK : FS_SAVE_CARD;
+}
+
+int fs_slot_write(LBA_t lba, const void *buf) {
+  if (disk_guard_fault()) return FS_SAVE_LOCKED;
+  if (!mounted) return FS_SAVE_MOUNT;
+  LBA_t lo = lba, hi = lba + 1;
+  int g = disk_guard_open(&lo, &hi, 1);
+  if (g) return g == -4 ? FS_SAVE_LOCKED : FS_SAVE_CARD;
+  DRESULT d = disk_write(0, (const BYTE *) buf, lba, 1);
+  disk_guard_close();
+  if (d != RES_OK || disk_guard_fault()) return FS_SAVE_LOCKED;
+  return FS_SAVE_OK;
 }
 
 const char *fs_save_error(int rc) {

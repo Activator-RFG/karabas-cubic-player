@@ -36,3 +36,10 @@ enum { FS_SAVE_OK = 0, FS_SAVE_MOUNT = -1, FS_SAVE_FSTYPE = -2, FS_SAVE_READONLY
        FS_SAVE_VERIFY = -8, FS_SAVE_REPLACE = -9, FS_SAVE_PATH = -10 };
 int fs_save_file(const char *path, const void *data, uint32_t len, fs_idle_t idle);
 const char *fs_save_error(int rc);
+
+// In-place slots (the resume position): a file of FS_SLOT_N sectors, created once when missing,
+// then rewritten one sector at a time without touching the FAT or the directory.
+#define FS_SLOT_N 2
+int fs_slots_open(const char *path, LBA_t *lba);    // lba[FS_SLOT_N]; FS_SAVE_*
+int fs_slot_read(LBA_t lba, void *buf);             // 512 bytes
+int fs_slot_write(LBA_t lba, const void *buf);      // 512 bytes, written and read back
