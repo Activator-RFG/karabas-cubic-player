@@ -33,6 +33,8 @@ Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Min
   - `[` / `]` (or `,` / `.`) Switch subsongs in multi-track formats (`[Sub X/Y]` indicator in status bar)
   - `[F1]` / `[H]` Built-in Help overlay (all controls & supported formats)
   - `[F2]` Sound Banks, MIDI Synth & Tracker Mixer Setup (`.sf2`, `yrw801.rom`, mixer mode saved to `/config/cubicplayer.ini`)
+  - `[L]` / `[F3]` **Playlist editor** — build and edit `.m3u` playlists right on the device: `L` on an `.m3u` edits that file, elsewhere it opens the last one (default `/playlist.m3u`). `Ins`/`Q` adds the selected track (or every track of a directory / `.m3u` / `.ayl`), `Del`/`X` removes, `Shift+↑/↓` (`Shift+Home/End`) reorders, `S` saves now, `Shift+Del` twice clears. Up to 500 tracks; saved to SD2 automatically 5 s after the last edit and when leaving the editor; playback continues through the playlist after leaving its view (♫ marks the playing entry). Paths are written relative to the playlist folder, so the lists also work on a PC
+  - **Safe SD2 writes** (the only thing the player ever writes to SD2 is an `.m3u`): FAT12/16/32 only (exFAT stays read-only); the file is written to a hidden `.tmp`, read back and compared, then swapped in by rename (the old version is kept as `.bak` until then and is read if a save was interrupted); writes are allowed only into the FAT / directory / data sectors of the volume (never the MBR, boot sector or FSInfo), each block goes with the card's CRC check on at ≤6.25 MHz, is status-checked and read back; the first failed write turns SD2 writes off until reset; read-only `.m3u` files are never overwritten
 
 ### Supported Formats (130 extensions + playlists & sound banks)
 
@@ -69,6 +71,12 @@ Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Min
 | `M` | Toggle Tracker Mixer (`HW FPGA` / `SW CPU`) with live A/B reload |
 | `F1` / `H` | Toggle Help screen |
 | `F2` | Sound Banks, MIDI Synth & Tracker Mixer Setup |
+| `L` / `F3` | Open / close the playlist editor (on an `.m3u`: edit that file) |
+| `Ins` / `Q` | Add the selected track / directory / `.m3u` to the edited playlist |
+| `Del` / `X` | Remove the selected entry (in the editor) |
+| `Shift+↑` / `Shift+↓`, `Shift+Home` / `Shift+End` | Move the entry up / down, to the top / end (in the editor) |
+| `S` | Save the `.m3u` now (in the editor) |
+| `Shift+Del` (twice) | Clear the playlist |
 | `Menu + Esc` | Karabas OSD (Volume, MIDI Synth, Mixer) |
 | `F12` | Soft reset player |
 
@@ -129,6 +137,8 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
   - `[` / `]` (или `,` / `.`) Переключение субтреков в мультитрековых форматах (индикатор `[Sub X/Y]` в нижней строке статуса)
   - `[F1]` / `[H]` Встроенное окно справки (клавиши управления и список всех форматов)
   - `[F2]` Настройка звуковых банков, MIDI-синтезатора и микшера (`.sf2`, `yrw801.rom`, режим микшера в `/config/cubicplayer.ini`)
+  - `[L]` / `[F3]` **Редактор плейлистов** — создание и правка `.m3u` прямо на устройстве: `L` на файле `.m3u` открывает его, в остальных случаях — последний редактировавшийся (по умолчанию `/playlist.m3u`). `Ins`/`Q` добавляет выбранный трек (или все треки папки / `.m3u` / `.ayl`), `Del`/`X` удаляет, `Shift+↑/↓` (`Shift+Home/End`) меняет порядок, `S` — сохранить сейчас, `Shift+Del` дважды — очистка. До 500 треков; сохраняется на SD2 через 5 с после последней правки и при выходе из редактора; воспроизведение идёт по плейлисту и после выхода из него (♫ отмечает играющий трек). Пути пишутся относительно папки плейлиста — файл работает и на ПК
+  - **Безопасная запись на SD2** (плеер пишет на SD2 только `.m3u`): только FAT12/16/32 (exFAT — только чтение); файл пишется во скрытый `.tmp`, перечитывается и сравнивается, затем подменяет старый переименованием (старая версия до этого хранится как `.bak` и читается, если сохранение прервалось); запись разрешена только в сектора FAT / каталогов / данных тома (MBR, загрузочный сектор и FSInfo недоступны), каждый блок пишется с включённой проверкой CRC в карте на ≤6.25 МГц, проверяется статус и читается обратно; первая же ошибка записи отключает запись на SD2 до сброса; `.m3u` с атрибутом «только чтение» не перезаписываются
 
 ### Поддерживаемые форматы (130 расширений + плейлисты и банки)
 
@@ -165,6 +175,12 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
 | `M` | Переключить трекерный микшер (`HW FPGA` / `SW CPU`) с мгновенным A/B-перезапуском |
 | `F1` / `H` | Открыть / закрыть окно справки (Help) |
 | `F2` | Настройка банков `.sf2` / `yrw801.rom`, MIDI-синтезатора и микшера |
+| `L` / `F3` | Открыть / закрыть редактор плейлиста (на `.m3u` — править этот файл) |
+| `Ins` / `Q` | Добавить выбранный трек / папку / `.m3u` в редактируемый плейлист |
+| `Del` / `X` | Удалить выбранную запись (в редакторе) |
+| `Shift+↑` / `Shift+↓`, `Shift+Home` / `Shift+End` | Переместить запись вверх / вниз, в начало / конец (в редакторе) |
+| `S` | Сохранить `.m3u` сейчас (в редакторе) |
+| `Shift+Del` (дважды) | Очистить плейлист |
 | `Menu + Esc` | Системное OSD-меню Karabas (Громкость, MIDI Synth, Mixer) |
 | `F12` | Мягкий сброс плеера |
 

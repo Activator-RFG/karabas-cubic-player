@@ -28,16 +28,63 @@ void browser_init(browser_t *b) {
 }
 
 void browser_free(browser_t *b) {
-  if (b->playlist) fs_free_list(b->back_ent, b->back_nent);
-  fs_free_list(b->ent, b->nent);
+  if (b->playlist || b->user) fs_free_list(b->back_ent, b->back_nent);
+  if (!b->user) fs_free_list(b->ent, b->nent);
   b->ent = NULL;
   b->back_ent = NULL;
   b->nent = b->sel = b->top = 0;
   b->playlist = 0;
+  b->user = 0;
 }
 
 int browser_reload(browser_t *b, fs_keep_t keep, fs_idle_t idle) {
+  if (b->user) return b->nent;          // not a directory: the list is the user playlist
   return load(b, b->path, keep, idle);
+}
+
+static void save_back(browser_t *b) {
+  b->back_ent = b->ent;
+  b->back_nent = b->nent;
+  b->back_sel = b->sel;
+  b->back_top = b->top;
+  strncpy(b->back_path, b->path, sizeof(b->back_path) - 1);
+  b->back_path[sizeof(b->back_path) - 1] = 0;
+}
+
+static void restore_back(browser_t *b) {
+  b->ent = b->back_ent;
+  b->nent = b->back_nent;
+  b->sel = b->back_sel;
+  b->top = b->back_top;
+  strncpy(b->path, b->back_path, sizeof(b->path) - 1);
+  b->path[sizeof(b->path) - 1] = 0;
+  b->back_ent = NULL;
+  b->back_nent = 0;
+}
+
+void browser_user_open(browser_t *b, fs_entry_t *ent, int n, const char *title) {
+  if (b->user) { browser_user_sync(b, ent, n); return; }
+  if (b->playlist) {
+    fs_free_list(b->ent, b->nent);      // an open .m3u: the back state already is its directory
+    b->playlist = 0;
+  } else {
+    save_back(b);
+  }
+  b->ent = ent;
+  b->nent = n;
+  b->sel = b->user_sel;
+  b->top = b->user_top;
+  b->user = 1;
+  strncpy(b->path, title, sizeof(b->path) - 1);
+  b->path[sizeof(b->path) - 1] = 0;
+  clamp(b);
+}
+
+void browser_user_sync(browser_t *b, fs_entry_t *ent, int n) {
+  if (!b->user) return;
+  b->ent = ent;
+  b->nent = n;
+  clamp(b);
 }
 
 int browser_selected_path(const browser_t *b, char *out, int size) {
@@ -68,6 +115,7 @@ int browser_enter(browser_t *b, fs_keep_t keep, fs_idle_t idle) {
   char full[FS_PATH_MAX + FS_NAME_MAX + 2];
   if (browser_selected_path(b, full, sizeof(full)) != 0) return -2;
 
+  if (b->user) return BROWSER_ENTER_FILE;   // the user playlist holds tracks only
   if (e->dir) {
     int n = load(b, full, keep, idle);
     if (n < 0) return n;
@@ -82,12 +130,7 @@ int browser_enter(browser_t *b, fs_keep_t keep, fs_idle_t idle) {
     if (b->playlist) {
       fs_free_list(b->ent, b->nent);
     } else {
-      b->back_ent = b->ent;
-      b->back_nent = b->nent;
-      b->back_sel = b->sel;
-      b->back_top = b->top;
-      strncpy(b->back_path, b->path, sizeof(b->back_path) - 1);
-      b->back_path[sizeof(b->back_path) - 1] = 0;
+      save_back(b);
     }
     b->ent = pl;
     b->nent = n;
@@ -102,16 +145,16 @@ int browser_enter(browser_t *b, fs_keep_t keep, fs_idle_t idle) {
 }
 
 int browser_up(browser_t *b, fs_keep_t keep, fs_idle_t idle) {
+  if (b->user) {
+    b->user_sel = b->sel;               // the entries belong to the user playlist: not freed
+    b->user_top = b->top;
+    restore_back(b);
+    b->user = 0;
+    return 1;
+  }
   if (b->playlist) {
     fs_free_list(b->ent, b->nent);
-    b->ent = b->back_ent;
-    b->nent = b->back_nent;
-    b->sel = b->back_sel;
-    b->top = b->back_top;
-    strncpy(b->path, b->back_path, sizeof(b->path) - 1);
-    b->path[sizeof(b->path) - 1] = 0;
-    b->back_ent = NULL;
-    b->back_nent = 0;
+    restore_back(b);
     b->playlist = 0;
     return 1;
   }

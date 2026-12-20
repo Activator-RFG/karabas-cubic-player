@@ -10,6 +10,9 @@ typedef struct {
   const char *path;
   const fs_entry_t *ent;
   int nent, sel, top;
+  int user_list;                // 1: the list is the user playlist (My Playlist)
+  int user_play;                // its entry that plays, -1 none
+  uint32_t list_gen;            // bumped when the entries change in place (edit of the playlist)
 
   int playing;
   int paused;

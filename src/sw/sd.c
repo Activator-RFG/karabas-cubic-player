@@ -183,32 +183,70 @@ int sd_init(void) {
   return rc;
 }
 
-/* Write one 512-byte block: start token, data, dummy CRC, data response, then wait
- * until the card releases the busy line. Returns 0 on success. */
+/* ---- writes (used only inside fs_save_file(), see diskio.c for the guards) ----
+ * Every block is written alone (CMD24), with the card's CRC check on (CMD59) so a block damaged
+ * on the wires is refused by the card instead of stored, at no more than 6.25 MHz, and the card
+ * status (CMD13) is checked after it. The caller reads the block back and compares it. */
+#define WR_DIV_MIN 5                 // 75 MHz / (2 * (5 + 1)) = 6.25 MHz
+static int last_write_rc = 0;
+int sd_last_write_rc(void) { return last_write_rc; }
+
+// wait until the card releases DO (busy = 0x00); 0 ready, else stuck
+static int wait_ready(uint32_t us) {
+  uint32_t t0 = SD_US();
+  while (spi_xfer(0xFF) != 0xFF) if (SD_US() - t0 > us) return 1;
+  return 0;
+}
+
+int sd_crc_mode(int on) {
+  spi_div(sck_div < WR_DIV_MIN ? WR_DIV_MIN : sck_div);
+  SD_CS;
+  int rc = wait_ready(500000u) ? 40 : (cmd(59, on ? 1u : 0u) == 0x00 ? 0 : 41);   // CRC_ON_OFF
+  SD_RELEASE();
+  spi_div(sck_div);
+  return rc;
+}
+
+// start token, data, CRC16, data response, busy: 0 ok
 static int block_write(const uint8_t *buf) {
-  int i;
-  for (i = 0; i < 20000; i++) if (spi_xfer(0xFF) == 0xFF) break;   /* card ready */
-  if (i == 20000) return 20;
+  if (wait_ready(500000u)) return 20;                              /* card not ready */
+  uint16_t crc = crc16(buf, 512);
   spi_xfer(0xFE);                                                  /* start token */
   spi_send((uint8_t *) buf, 512);
-  spi_xfer(0xFF); spi_xfer(0xFF);                                  /* CRC: ignored by SD */
-  uint8_t r = spi_xfer(0xFF);
-  if ((r & 0x1Fu) != 0x05) return 21;                              /* data not accepted */
-  for (i = 0; i < 2000000; i++) if (spi_xfer(0xFF) == 0xFF) return 0;
-  return 22;                                                       /* stuck busy */
+  spi_xfer((uint8_t) (crc >> 8));
+  spi_xfer((uint8_t) crc);
+  uint8_t r = 0xFF;
+  for (int i = 0; i < 8 && r == 0xFF; i++) r = spi_xfer(0xFF);     /* data response token */
+  if ((r & 0x1Fu) == 0x0B) return 23;                              /* CRC error: refused */
+  if ((r & 0x1Fu) != 0x05) return 21;                              /* write error / garbage */
+  if (wait_ready(1000000u)) return 22;                             /* stuck busy (spec: 250 ms) */
+  return 0;
+}
+
+// SEND_STATUS (R2): both bytes 0 when the last write had no error (WP, ECC, CC, out of range)
+static int write_status(void) {
+  SD_CS;
+  uint8_t a = cmd(13, 0);
+  uint8_t b = spi_xfer(0xFF);
+  SD_RELEASE();
+  return (a == 0x00 && b == 0x00) ? 0 : 24;
 }
 
 int sd_write(uint32_t lba, const uint8_t *buf, uint32_t count) {
+  if (nsec && (lba >= nsec || count > nsec - lba)) { last_write_rc = 31; return 31; }
+  spi_div(sck_div < WR_DIV_MIN ? WR_DIV_MIN : sck_div);
   uint32_t addr = hc ? lba : lba * 512;
-  for (uint32_t b = 0; b < count; b++) {
+  int rc = 0;
+  for (uint32_t b = 0; b < count && !rc; b++) {
     SD_CS;
     uint8_t r = cmd(24, addr + (hc ? b : b * 512));                /* WRITE_BLOCK */
-    if (r != 0x00) { SD_RELEASE(); return 30; }
-    int rc = block_write(buf + b * 512);
+    rc = r != 0x00 ? 30 : block_write(buf + b * 512);
     SD_RELEASE();
-    if (rc) return rc;
+    if (!rc) rc = write_status();
   }
-  return 0;
+  spi_div(sck_div);
+  if (rc) last_write_rc = rc;
+  return rc;
 }
 
 // CMD12 (CS low): ends a CMD18; the stuff byte is still data, not the response

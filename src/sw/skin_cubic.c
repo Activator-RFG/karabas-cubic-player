@@ -122,6 +122,8 @@ static int last_loading = 0;
 static char last_title[128];
 static int last_top = -1, last_sel = -1;
 static char last_path[128];
+static uint32_t last_list_gen;
+static int last_user_play = -1;
 static uint32_t marq_t0 = 0;
 static int marq_off = 0;
 
@@ -1070,7 +1072,8 @@ static void draw_footer(const player_view_t *v) {
   cp_putc(0, FOOT_ROW, ' ', C_LGRAY, C_BLU);
   cp_putn(1, FOOT_ROW, v->status ? v->status : "", 40, C_WHT, C_BLU);
   cp_putn(41, FOOT_ROW, v->mix ? v->mix : "", 20, C_LCYN, C_BLU);
-  cp_putn(61, FOOT_ROW, " F1:Help [/]:Sub Bksp:Up F12:Rst ", 39, C_LGRAY, C_BLU);
+  cp_putn(61, FOOT_ROW, v->user_list ? " Del:Rem Sh+Up/Dn:Move S:Save L:Back"
+                                     : " F1:Help [/]:Sub Bksp:Up F12:Rst ", 39, C_LGRAY, C_BLU);
 }
 
 static void clear_area(void) {
@@ -1099,6 +1102,12 @@ static int calc_marq_off(const fs_entry_t *e, int max_cols) {
   return over;
 }
 
+// The size column: empty for a playlist entry whose size is not known (it comes from a path).
+static void entry_size_str(const fs_entry_t *e, char sb[12]) {
+  if (e->path && !e->size) sb[0] = 0;
+  else fmt_size(sb, e->size);
+}
+
 static void draw_file_row(const player_view_t *v, int idx) {
   if (idx < v->top || idx >= v->top + FILE_LIST_ROWS) return;
   int r = 7 + (idx - v->top);
@@ -1109,15 +1118,16 @@ static void draw_file_row(const player_view_t *v, int idx) {
     return;
   }
   const fs_entry_t *e = &v->ent[idx];
-  cp_putc(1, r, sel ? 0x10 : ' ', C_WHT, bg);
+  int now = v->user_list && idx == v->user_play;     // My Playlist: the entry that plays
+  cp_putc(1, r, sel ? 0x10 : now ? 0x0E : ' ', now ? C_LGRN : C_WHT, bg);
   if (e->dir) {
     int off = sel ? marq_off : 0;
     cp_puts(2, r, "<DIR> ", sel ? C_WHT : C_LCYN, bg);
     cp_putn_off(8, r, e->name, off, 56, sel ? C_WHT : C_YEL, bg);
   } else {
-    uint8_t fg = sel ? C_WHT : ocp_file_color(e->name);
+    uint8_t fg = sel ? C_WHT : now ? C_LGRN : ocp_file_color(e->name);
     char sb[12];
-    fmt_size(sb, e->size);
+    entry_size_str(e, sb);
     int sl = str_len(sb);
     int cols = 61 - sl;
     int off = sel ? marq_off : 0;
@@ -1125,6 +1135,17 @@ static void draw_file_row(const player_view_t *v, int idx) {
     cp_puts(63 - sl, r, sb, sel ? C_LCYN : C_DGRAY, bg);
     cp_putc(63, r, ' ', fg, bg);
   }
+}
+
+// My Playlist: move the "now playing" mark when the track changes or stops.
+static void sync_play_mark(const player_view_t *v) {
+  if (cur_mode != MODE_FILES) return;
+  int up = v->user_list ? v->user_play : -1;
+  if (up == last_user_play) return;
+  int old = last_user_play;
+  last_user_play = up;
+  draw_file_row(v, old);
+  draw_file_row(v, up);
 }
 
 static void tick_sel_marquee(const player_view_t *v) {
@@ -1135,7 +1156,7 @@ static void tick_sel_marquee(const player_view_t *v) {
     cols = 56;
   } else {
     char sb[12];
-    fmt_size(sb, e->size);
+    entry_size_str(e, sb);
     cols = 61 - str_len(sb);
   }
   int noff = calc_marq_off(e, cols);
@@ -1162,6 +1183,7 @@ static void draw_files_side_static(void) {
     " m  mixer (HW FPGA / SW CPU)",
     " F1/H full help  |  F2 banks",
     " fmt",
+    " l  edit .m3u (ins/del/shift/s)",
   };
   for (unsigned i = 0; i < sizeof(help) / sizeof(help[0]); i++) {
     if (i == 12) {
@@ -1185,7 +1207,8 @@ static void draw_files_side_static(void) {
 
 static void draw_files_rows_only(const player_view_t *v, int path_changed) {
   if (path_changed) {
-    cp_fill_cells(7, 5, 55, 0xC4, C_BLU, C_BLK);
+    cp_fill_cells(2, 5, 60, 0xC4, C_BLU, C_BLK);
+    cp_puts(2, 5, v->user_list ? " PL: " : " SD2:", C_LCYN, C_BLK);
     const char *path = v->path ? v->path : "/";
     int pl = cp_utf8_len(path);
     int pskip = (pl > 52) ? (pl - 52) : 0;
@@ -1198,6 +1221,8 @@ static void draw_files_rows_only(const player_view_t *v, int path_changed) {
     if (cur_idle && (i & 7) == 7) cur_idle();
     draw_file_row(v, v->top + i);
   }
+  last_list_gen = v->list_gen;
+  last_user_play = v->user_list ? v->user_play : -1;
   char cnt[24], *q = str_cpy(cnt, " ");
   q = u2s(q, (uint32_t)(v->nent > 0 ? v->sel + 1 : 0), 0);
   *q++ = '/';
@@ -1214,7 +1239,7 @@ static void draw_files_full(const player_view_t *v) {
   cp_putc(0, 5, 0xDA, C_BLU, C_BLK);
   cp_fill_cells(1, 5, 63, 0xC4, C_BLU, C_BLK);
   cp_putc(64, 5, 0xBF, C_BLU, C_BLK);
-  cp_puts(2, 5, " SD2:", C_LCYN, C_BLK);
+  cp_puts(2, 5, v->user_list ? " PL: " : " SD2:", C_LCYN, C_BLK);
   const char *path = v->path ? v->path : "/";
   int pl = cp_utf8_len(path);
   int pskip = (pl > 52) ? (pl - 52) : 0;
@@ -1246,6 +1271,8 @@ static void draw_files_full(const player_view_t *v) {
 
   draw_files_side_static();
   ocp_draw_fft_stereo(67 * VGA_FW, 24 * VGA_FH, 23 * VGA_FH, 48, 5, 4, 1, 1);
+  last_list_gen = v->list_gen;
+  last_user_play = v->user_list ? v->user_play : -1;
   last_top = v->top;
   last_sel = v->sel;
   str_ncpy(last_path, v->path ? v->path : "", sizeof(last_path));
@@ -2132,6 +2159,9 @@ static void draw_help(const player_view_t *v, int full) {
     { "M           ", "Toggle HW FPGA / SW CPU Mixer" },
     { "Menu + Esc  ", "Karabas OSD (Vol/MIDI/Mixer)" },
     { "F12         ", "Soft reset Cubic Player" },
+    { "L  /  F3    ", "Edit playlist (.m3u at cursor)" },
+    { "Ins  /  Q   ", "Add file / dir / m3u to playlist" },
+    { "Del  /  X   ", "Remove entry from My Playlist" },
   };
   static const struct { const char *k, *d; } right_keys[] = {
     { "F           ", "File Selector + Stereo FFT" },
@@ -2148,6 +2178,9 @@ static void draw_help(const player_view_t *v, int full) {
     { "Enter (.rom)", "Load YRW801 ROM for OPL4 VGM" },
     { "Enter (play)", "Advance to next track in dir" },
     { "[ / ] sub   ", "NSF/GBS/SAP/HES/KSS/AHX/SID/SNDH/XMI/D00" },
+    { "Shift+Up/Dn ", "Move playlist entry up / down" },
+    { "Shift+Hm/End", "Move playlist entry to top / end" },
+    { "S  /  Sh+Del", "Save .m3u now / Clear (x2)" },
   };
   for (unsigned i = 0; i < sizeof(left_keys) / sizeof(left_keys[0]); i++) {
     cp_puts(3,  y, left_keys[i].k,  C_WHT,   C_BLK);
@@ -2304,6 +2337,7 @@ static void cubic_update(const player_view_t *v) {
   } else if (v->setup_open) {
     draw_setup(v, 0);
   } else if (cur_mode == MODE_FILES) {
+    sync_play_mark(v);
     tick_sel_marquee(v);
     ocp_draw_fft_stereo(67 * VGA_FW, 24 * VGA_FH, 23 * VGA_FH, 48, 5, 4, 1, 0);
   } else {
@@ -2333,7 +2367,7 @@ static void cubic_list(const player_view_t *v) {
     return;
   }
   int path_changed = (strcmp(v->path ? v->path : "", last_path) != 0);
-  if (path_changed || v->top != last_top) {
+  if (path_changed || v->top != last_top || v->list_gen != last_list_gen) {
     draw_files_rows_only(v, path_changed);
   } else if (v->sel != last_sel) {
     marq_t0 = R_US;
@@ -2348,7 +2382,9 @@ static void cubic_list(const player_view_t *v) {
     cp_fill_cells(3, 47, 14, 0xC4, C_BLU, C_BLK);
     cp_puts(3, 47, cnt, C_LCYN, C_BLK);
     last_sel = v->sel;
+    sync_play_mark(v);
   } else {
+    sync_play_mark(v);
     tick_sel_marquee(v);
   }
   draw_footer(v);
