@@ -25,7 +25,8 @@
 #define AYE_FILE_MAX        131072u
 #define AYE_EV_CAP          1024u   // max OUTs in 4727 T-states is <430, so never overflows
 
-static uint8_t      AE_ram[65536];
+extern uint8_t con_ram[];
+#define AE_ram con_ram
 static z80_out_ev_t AE_ev[AYE_EV_CAP];
 static z80_t        AE_cpu;
 static vgm_ay_t     AE_ay;

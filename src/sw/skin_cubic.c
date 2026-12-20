@@ -122,6 +122,8 @@ static int last_loading = 0;
 static char last_title[128];
 static int last_top = -1, last_sel = -1;
 static char last_path[128];
+static uint32_t last_list_gen;
+static int last_user_play = -1;
 static uint32_t marq_t0 = 0;
 static int marq_off = 0;
 
@@ -253,14 +255,37 @@ static void set_pal_rgb6(int bank, int idx, int r6, int g6, int b6) {
   R_PAL(bank, idx) = 0xF0000000u | (r << 16) | (g << 8) | b;
 }
 
+/* ---- color themes: the 16 text colors (C_*) of the whole UI. Every screen paints by C_*
+ * index, so a theme is these 16 RGB values: slot 0 is the background, 1 the bars and the
+ * selector, 7 the text, 15 the strongest text. The monochrome ones keep the brightness order of
+ * the DOS colors. A light theme turns it around (a white background, dark text on light bars),
+ * and gets the analyzer gradients starting from white and darker note dots (entries 16+). ---- */
+#define THEME_COUNT 7
+static const char *const theme_names[THEME_COUNT] = {
+  "Classic DOS", "Midnight", "Solarized", "Amber CRT", "Green CRT", "Paper White", "Light Modern"
+};
+static const uint8_t theme_light[THEME_COUNT] = { 0, 0, 0, 0, 0, 0, 1 };
+static const uint32_t theme_rgb[THEME_COUNT][16] = {
+  { 0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
+    0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF },
+  { 0x0B0F1A, 0x1F3A5F, 0x2E8B57, 0x2A9D98, 0xB0413E, 0x8E4EA8, 0xB5832A, 0xB8C2CC,
+    0x56606B, 0x5C9CF5, 0x7AD67A, 0x6FE3E3, 0xF07178, 0xD79AF5, 0xFFD866, 0xF5F7FA },
+  { 0x002B36, 0x0F4C5C, 0x859900, 0x2AA198, 0xDC322F, 0xD33682, 0xB58900, 0x93A1A1,
+    0x586E75, 0x268BD2, 0xB3CC33, 0x5FD7D7, 0xFF6E67, 0x8F94E0, 0xE6C94C, 0xFDF6E3 },
+  { 0x000000, 0x3A2600, 0x7A5200, 0x8C5E00, 0x664400, 0x7A5200, 0x8C5E00, 0xB37800,
+    0x6E4A00, 0x9E6A00, 0xD99100, 0xD99100, 0xB37800, 0xC28200, 0xF2A200, 0xFFB000 },
+  { 0x000000, 0x0B3A16, 0x187A30, 0x1C8C38, 0x146628, 0x187A30, 0x1C8C38, 0x26B34A,
+    0x176128, 0x209E40, 0x2ED957, 0x2ED957, 0x26B34A, 0x2AC250, 0x33F260, 0x40FF6A },
+  { 0x101010, 0x34343A, 0x6E6E6E, 0x7E7E7E, 0x5C5C5C, 0x6E6E6E, 0x7E7E7E, 0xA8A8A8,
+    0x5A5A5A, 0x909090, 0xD0D0D0, 0xD0D0D0, 0xA8A8A8, 0xBCBCBC, 0xE8E8E8, 0xFFFFFF },
+  /* light, in the spirit of VS Code Light Modern: #3B3B3B text, #005FB8 accent */
+  { 0xFFFFFF, 0xBFD9F2, 0x388A34, 0x0F7C80, 0xA1260D, 0xAF00DB, 0x795E26, 0x3B3B3B,
+    0x767676, 0x005FB8, 0x2E7D32, 0x0E7490, 0xCD3131, 0x9C27B0, 0x9A6700, 0x1F1F1F },
+};
+static int theme = 0;
+
 static void cp_load_palette(int bank) {
-  static const uint32_t dos16[16] = {
-    0x000000, 0x0000AA, 0x00AA00, 0x00AAAA,
-    0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
-    0x555555, 0x5555FF, 0x55FF55, 0x55FFFF,
-    0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
-  };
-  for (int i = 0; i < 16; i++) R_PAL(bank, i) = 0xF0000000u | dos16[i];
+  for (int i = 0; i < 16; i++) R_PAL(bank, i) = 0xF0000000u | theme_rgb[theme][i];
 
   // OCP Fire palette (cpigraph.c plStripePal1 = 0)
   for (int i = 0; i < 16; i++) set_pal_rgb6(bank, PAL_FIRE_BASE + i, 0, 0, i * 2);
@@ -276,6 +301,17 @@ static void cp_load_palette(int bank) {
   for (int i = 0; i < 60; i++) set_pal_rgb6(bank, PAL_GRAY_BASE + i, i, i, i);
   for (int i = 60; i < 64; i++) set_pal_rgb6(bank, PAL_GRAY_BASE + i, 63, 0, 0);
 
+  if (theme_light[theme]) {
+    /* the quiet end of every gradient is the background: white fading into the ramp's blue
+     * (Fire, Cyan), and the gray ramp runs from white to black */
+    for (int i = 0; i < 16; i++) {
+      int w = 63 - 63 * i / 16, bl = 63 - 32 * i / 16;
+      set_pal_rgb6(bank, PAL_FIRE_BASE + i, w, w, bl);
+      set_pal_rgb6(bank, PAL_CYAN_BASE + i, w, w, bl);
+    }
+    for (int i = 0; i < 60; i++) set_pal_rgb6(bank, PAL_GRAY_BASE + i, 63 - i, 63 - i, 63 - i);
+  }
+
   static const uint32_t dot_rgb[16] = {
     0x55FFFF, 0x55FF55, 0xFFFF55, 0xFF5555,
     0xFF55FF, 0x5588FF, 0x00FFAA, 0xFFAA44,
@@ -284,8 +320,14 @@ static void cp_load_palette(int bank) {
   };
   for (int i = 0; i < 16; i++) {
     uint32_t c = dot_rgb[i];
-    R_PAL(bank, PAL_DOT_BASE + i * 2)     = 0xF0000000u | c;
-    R_PAL(bank, PAL_DOT_BASE + i * 2 + 1) = 0xF0000000u | ((c >> 1) & 0x7F7F7Fu);
+    if (theme_light[theme]) {
+      /* on white: the dot ~55 % as bright, its dim shade a pastel */
+      R_PAL(bank, PAL_DOT_BASE + i * 2)     = 0xF0000000u | (((c >> 1) & 0x7F7F7Fu) + ((c >> 4) & 0x0F0F0Fu));
+      R_PAL(bank, PAL_DOT_BASE + i * 2 + 1) = 0xF0000000u | (((c >> 1) & 0x7F7F7Fu) | 0x808080u);
+    } else {
+      R_PAL(bank, PAL_DOT_BASE + i * 2)     = 0xF0000000u | c;
+      R_PAL(bank, PAL_DOT_BASE + i * 2 + 1) = 0xF0000000u | ((c >> 1) & 0x7F7F7Fu);
+    }
   }
   pal_loaded[bank] = 1;
 }
@@ -909,7 +951,7 @@ static void ingest_telemetry(const player_view_t *v) {
 // ---- Header (rows 0..4) & Footer (row 49) ----
 
 static void draw_header(const player_view_t *v, int full) {
-  cp_puts(0, 0, "  Cubic Player 1.1 (Karabas Edition)       ", C_WHT, C_BLU);
+  cp_puts(0, 0, "  Cubic Player 1.2 (Karabas Edition)       ", C_WHT, C_BLU);
   if (v->hw_mixer_kind == 2)      cp_putn(43, 0, "[HW]", 7, C_LGRN, C_BLU);
   else if (v->hw_mixer_kind == 1) cp_putn(43, 0, "[SW]", 7, C_LCYN, C_BLU);
   else                            cp_putn(43, 0, v->hw_mixer_mode ? " HW " : " SW ", 7, C_LGRAY, C_BLU);
@@ -1070,7 +1112,8 @@ static void draw_footer(const player_view_t *v) {
   cp_putc(0, FOOT_ROW, ' ', C_LGRAY, C_BLU);
   cp_putn(1, FOOT_ROW, v->status ? v->status : "", 40, C_WHT, C_BLU);
   cp_putn(41, FOOT_ROW, v->mix ? v->mix : "", 20, C_LCYN, C_BLU);
-  cp_putn(61, FOOT_ROW, " F1:Help [/]:Sub Bksp:Up F12:Rst ", 39, C_LGRAY, C_BLU);
+  cp_putn(61, FOOT_ROW, v->user_list ? " Del:Rem Sh+Up/Dn:Move S:Save L:Back"
+                                     : " F1:Help [/]:Sub Bksp:Up F12:Rst ", 39, C_LGRAY, C_BLU);
 }
 
 static void clear_area(void) {
@@ -1099,6 +1142,12 @@ static int calc_marq_off(const fs_entry_t *e, int max_cols) {
   return over;
 }
 
+// The size column: empty for a playlist entry whose size is not known (it comes from a path).
+static void entry_size_str(const fs_entry_t *e, char sb[12]) {
+  if (e->path && !e->size) sb[0] = 0;
+  else fmt_size(sb, e->size);
+}
+
 static void draw_file_row(const player_view_t *v, int idx) {
   if (idx < v->top || idx >= v->top + FILE_LIST_ROWS) return;
   int r = 7 + (idx - v->top);
@@ -1109,15 +1158,17 @@ static void draw_file_row(const player_view_t *v, int idx) {
     return;
   }
   const fs_entry_t *e = &v->ent[idx];
-  cp_putc(1, r, sel ? 0x10 : ' ', C_WHT, bg);
+  int now = v->user_list && idx == v->user_play;     // My Playlist: the entry that plays
+  cp_putc(1, r, (now || sel) ? 0x10 : ' ', now ? C_LGRN : C_WHT, bg);
   if (e->dir) {
     int off = sel ? marq_off : 0;
     cp_puts(2, r, "<DIR> ", sel ? C_WHT : C_LCYN, bg);
     cp_putn_off(8, r, e->name, off, 56, sel ? C_WHT : C_YEL, bg);
   } else {
-    uint8_t fg = sel ? C_WHT : ocp_file_color(e->name);
+    uint8_t fg = sel ? C_WHT : now ? C_LGRN : ocp_file_color(e->name);
     char sb[12];
-    fmt_size(sb, e->size);
+    if (v->user_list) sb[0] = 0;                     // .m3u stores paths only: keep all playlist rows uniform
+    else entry_size_str(e, sb);
     int sl = str_len(sb);
     int cols = 61 - sl;
     int off = sel ? marq_off : 0;
@@ -1125,6 +1176,17 @@ static void draw_file_row(const player_view_t *v, int idx) {
     cp_puts(63 - sl, r, sb, sel ? C_LCYN : C_DGRAY, bg);
     cp_putc(63, r, ' ', fg, bg);
   }
+}
+
+// My Playlist: move the "now playing" mark when the track changes or stops.
+static void sync_play_mark(const player_view_t *v) {
+  if (cur_mode != MODE_FILES) return;
+  int up = v->user_list ? v->user_play : -1;
+  if (up == last_user_play) return;
+  int old = last_user_play;
+  last_user_play = up;
+  draw_file_row(v, old);
+  draw_file_row(v, up);
 }
 
 static void tick_sel_marquee(const player_view_t *v) {
@@ -1135,7 +1197,7 @@ static void tick_sel_marquee(const player_view_t *v) {
     cols = 56;
   } else {
     char sb[12];
-    fmt_size(sb, e->size);
+    entry_size_str(e, sb);
     cols = 61 - str_len(sb);
   }
   int noff = calc_marq_off(e, cols);
@@ -1146,7 +1208,7 @@ static void tick_sel_marquee(const player_view_t *v) {
 }
 
 static void draw_files_side_static(void) {
-  cp_puts(67, 6, "CUBIC PLAYER 1.1 KEYS", C_LBLU, C_BLK);
+  cp_puts(67, 6, "CUBIC PLAYER 1.2 KEYS", C_LBLU, C_BLK);
   cp_fill_cells(66, 7, 33, 0xC4, C_BLU, C_BLK);
   static const char *help[] = {
     " f  file selector",
@@ -1162,6 +1224,7 @@ static void draw_files_side_static(void) {
     " m  mixer (HW FPGA / SW CPU)",
     " F1/H full help  |  F2 banks",
     " fmt",
+    " l  edit .m3u (ins/del/shift/s)",
   };
   for (unsigned i = 0; i < sizeof(help) / sizeof(help[0]); i++) {
     if (i == 12) {
@@ -1185,11 +1248,13 @@ static void draw_files_side_static(void) {
 
 static void draw_files_rows_only(const player_view_t *v, int path_changed) {
   if (path_changed) {
-    cp_fill_cells(7, 5, 55, 0xC4, C_BLU, C_BLK);
+    cp_fill_cells(2, 5, 60, 0xC4, C_BLU, C_BLK);
+    cp_puts(2, 5, v->user_list ? " PL: " : " SD2:", C_LCYN, C_BLK);
     const char *path = v->path ? v->path : "/";
     int pl = cp_utf8_len(path);
     int pskip = (pl > 52) ? (pl - 52) : 0;
     cp_putn_off(7, 5, path, pskip, 55, C_WHT, C_BLK);
+    cp_puts(58, 6, v->user_list ? "    " : "size", C_LBLU, C_BLK);
     str_ncpy(last_path, v->path ? v->path : "", sizeof(last_path));
   }
   marq_t0 = R_US;
@@ -1198,6 +1263,8 @@ static void draw_files_rows_only(const player_view_t *v, int path_changed) {
     if (cur_idle && (i & 7) == 7) cur_idle();
     draw_file_row(v, v->top + i);
   }
+  last_list_gen = v->list_gen;
+  last_user_play = v->user_list ? v->user_play : -1;
   char cnt[24], *q = str_cpy(cnt, " ");
   q = u2s(q, (uint32_t)(v->nent > 0 ? v->sel + 1 : 0), 0);
   *q++ = '/';
@@ -1214,7 +1281,7 @@ static void draw_files_full(const player_view_t *v) {
   cp_putc(0, 5, 0xDA, C_BLU, C_BLK);
   cp_fill_cells(1, 5, 63, 0xC4, C_BLU, C_BLK);
   cp_putc(64, 5, 0xBF, C_BLU, C_BLK);
-  cp_puts(2, 5, " SD2:", C_LCYN, C_BLK);
+  cp_puts(2, 5, v->user_list ? " PL: " : " SD2:", C_LCYN, C_BLK);
   const char *path = v->path ? v->path : "/";
   int pl = cp_utf8_len(path);
   int pskip = (pl > 52) ? (pl - 52) : 0;
@@ -1224,7 +1291,7 @@ static void draw_files_full(const player_view_t *v) {
 
   cp_putc(0, 6, 0xB3, C_BLU, C_BLK);
   cp_puts(2, 6, "filename", C_LBLU, C_BLK);
-  cp_puts(58, 6, "size", C_LBLU, C_BLK);
+  cp_puts(58, 6, v->user_list ? "    " : "size", C_LBLU, C_BLK);
   cp_putc(64, 6, 0xB3, C_BLU, C_BLK);
 
   for (int i = 0; i < FILE_LIST_ROWS; i++) {
@@ -1246,6 +1313,8 @@ static void draw_files_full(const player_view_t *v) {
 
   draw_files_side_static();
   ocp_draw_fft_stereo(67 * VGA_FW, 24 * VGA_FH, 23 * VGA_FH, 48, 5, 4, 1, 1);
+  last_list_gen = v->list_gen;
+  last_user_play = v->user_list ? v->user_play : -1;
   last_top = v->top;
   last_sel = v->sel;
   str_ncpy(last_path, v->path ? v->path : "", sizeof(last_path));
@@ -2028,6 +2097,32 @@ static void draw_setup(const player_view_t *v, int full) {
                                   : "< SW CPU Mixer (Optimized, 48 kHz)    >",
           s1 ? C_WHT : (v->hw_mixer_mode ? C_LGRN : C_LCYN), bg1);
   cp_puts(74, y, "[M / Left / Right]", C_DGRAY, bg1);
+  y++;
+
+  // Item 2: Autoplay (My Playlist from the track where it stopped, with its visualization)
+  int s2 = (v->setup_sel == 2);
+  uint8_t bg2 = s2 ? C_BLU : C_BLK;
+  cp_fill_cells(2, y, 96, ' ', C_WHT, bg2);
+  cp_puts(3, y, "Autoplay at start :", s2 ? C_YEL : C_LCYN, bg2);
+  cp_puts(24, y, v->autoplay ? "< On: resume My Playlist + visual mode >"
+                             : "< Off                                  >",
+          s2 ? C_WHT : (v->autoplay ? C_LGRN : C_LGRAY), bg2);
+  cp_puts(74, y, "[Left/Right/Enter]", C_DGRAY, bg2);
+  y++;
+
+  // Item 3: Color theme (the 16 UI colors; switches at once)
+  int s3 = (v->setup_sel == 3);
+  uint8_t bg3 = s3 ? C_BLU : C_BLK;
+  cp_fill_cells(2, y, 96, ' ', C_WHT, bg3);
+  cp_puts(3, y, "Color Theme       :", s3 ? C_YEL : C_LCYN, bg3);
+  {
+    char tb[48], *q = str_cpy(tb, "< ");
+    q = str_cpy(q, theme_names[theme]);
+    while (q < tb + 39) *q++ = ' ';
+    str_cpy(q, ">");
+    cp_puts(24, y, tb, s3 ? C_WHT : C_LGRN, bg3);
+  }
+  cp_puts(74, y, "[Left/Right/Enter]", C_DGRAY, bg3);
   y += 2;
 
   // Status block: Active SF2 bank + OPL4 ROM
@@ -2069,7 +2164,7 @@ static void draw_setup(const player_view_t *v, int full) {
     y++;
   } else {
     for (int i = 0; i < v->setup_nsf2 && y < FOOT_ROW - 12; i++) {
-      int sel = (v->setup_sel == 2 + i);
+      int sel = (v->setup_sel == 4 + i);
       int act = (v->sf2_path && str_eq(v->sf2_path, v->setup_sf2_list[i]));
       uint8_t bg = sel ? C_BLU : C_BLK;
       cp_fill_cells(2, y, 96, ' ', C_WHT, bg);
@@ -2089,7 +2184,7 @@ static void draw_setup(const player_view_t *v, int full) {
     y++;
   } else {
     for (int i = 0; i < v->setup_nrom && y < FOOT_ROW - 3; i++) {
-      int sel = (v->setup_sel == 2 + v->setup_nsf2 + i);
+      int sel = (v->setup_sel == 4 + v->setup_nsf2 + i);
       int act = (v->opl4_rom_path && str_eq(v->opl4_rom_path, v->setup_rom_list[i]));
       uint8_t bg = sel ? C_BLU : C_BLK;
       cp_fill_cells(2, y, 96, ' ', C_WHT, bg);
@@ -2099,7 +2194,7 @@ static void draw_setup(const player_view_t *v, int full) {
     }
   }
 
-  cp_putn(3, FOOT_ROW - 2, "Tip: Press M anytime to A/B switch HW/SW mixer; Menu+Esc OSD also toggles Vol/MIDI/Mixer.", 94, C_DGRAY, C_BLK);
+  cp_putn(3, FOOT_ROW - 2, "Tip: M switches HW/SW mixer anytime; Esc held while the core starts skips Autoplay.", 94, C_DGRAY, C_BLK);
 }
 
 static void draw_help(const player_view_t *v, int full) {
@@ -2132,6 +2227,9 @@ static void draw_help(const player_view_t *v, int full) {
     { "M           ", "Toggle HW FPGA / SW CPU Mixer" },
     { "Menu + Esc  ", "Karabas OSD (Vol/MIDI/Mixer)" },
     { "F12         ", "Soft reset Cubic Player" },
+    { "L  /  F3    ", "Edit playlist (.m3u at cursor)" },
+    { "Ins  /  Q   ", "Add file / dir / m3u to playlist" },
+    { "Del  /  X   ", "Remove entry from My Playlist" },
   };
   static const struct { const char *k, *d; } right_keys[] = {
     { "F           ", "File Selector + Stereo FFT" },
@@ -2148,6 +2246,9 @@ static void draw_help(const player_view_t *v, int full) {
     { "Enter (.rom)", "Load YRW801 ROM for OPL4 VGM" },
     { "Enter (play)", "Advance to next track in dir" },
     { "[ / ] sub   ", "NSF/GBS/SAP/HES/KSS/AHX/SID/SNDH/XMI/D00" },
+    { "Shift+Up/Dn ", "Move playlist entry up / down" },
+    { "Shift+Hm/End", "Move playlist entry to top / end" },
+    { "S  /  Sh+Del", "Save .m3u now / Clear (x2)" },
   };
   for (unsigned i = 0; i < sizeof(left_keys) / sizeof(left_keys[0]); i++) {
     cp_puts(3,  y, left_keys[i].k,  C_WHT,   C_BLK);
@@ -2210,7 +2311,7 @@ static void draw_help(const player_view_t *v, int full) {
 
   // Bottom bar inside help area
   cp_fill_cells(2, FOOT_ROW - 2, 96, 0xC4, C_BLU, C_BLK);
-  cp_puts(4, FOOT_ROW - 1, "Cubic Player 1.1 (Karabas Edition)", C_LCYN, C_BLK);
+  cp_puts(4, FOOT_ROW - 1, "Cubic Player 1.2 (Karabas Edition)", C_LCYN, C_BLK);
   cp_puts(42, FOOT_ROW - 1, "Press F1, H, Enter, or Esc to close Help", C_YEL, C_BLK);
 }
 
@@ -2304,6 +2405,7 @@ static void cubic_update(const player_view_t *v) {
   } else if (v->setup_open) {
     draw_setup(v, 0);
   } else if (cur_mode == MODE_FILES) {
+    sync_play_mark(v);
     tick_sel_marquee(v);
     ocp_draw_fft_stereo(67 * VGA_FW, 24 * VGA_FH, 23 * VGA_FH, 48, 5, 4, 1, 0);
   } else {
@@ -2333,7 +2435,7 @@ static void cubic_list(const player_view_t *v) {
     return;
   }
   int path_changed = (strcmp(v->path ? v->path : "", last_path) != 0);
-  if (path_changed || v->top != last_top) {
+  if (path_changed || v->top != last_top || v->list_gen != last_list_gen) {
     draw_files_rows_only(v, path_changed);
   } else if (v->sel != last_sel) {
     marq_t0 = R_US;
@@ -2348,7 +2450,9 @@ static void cubic_list(const player_view_t *v) {
     cp_fill_cells(3, 47, 14, 0xC4, C_BLU, C_BLK);
     cp_puts(3, 47, cnt, C_LCYN, C_BLK);
     last_sel = v->sel;
+    sync_play_mark(v);
   } else {
+    sync_play_mark(v);
     tick_sel_marquee(v);
   }
   draw_footer(v);
@@ -2409,6 +2513,39 @@ static int cubic_init(void) {
 
 static int cubic_list_rows(void) { return FILE_LIST_ROWS; }
 
+static int cubic_theme_count(void) { return THEME_COUNT; }
+static const char *cubic_theme_name(int t) { return t >= 0 && t < THEME_COUNT ? theme_names[t] : ""; }
+static void cubic_theme_set(int t) {
+  if (t < 0 || t >= THEME_COUNT || t == theme) return;
+  theme = t;
+  /* both screen banks at once: the shown one changes color now, without a redraw */
+  for (int b = 0; b < 2; b++) cp_load_palette(b);
+}
+
+/* The visualization (mode and its toggles), packed for the resume record:
+ * bits 0-3 mode, 4 chan_short, 5-6 dots_style, 7 graph_mode, 8 scope_mode, 9 phase_mode,
+ * 10-11 graph_pal, 31 set (0 = nothing stored). */
+static uint32_t cubic_vis_get(void) {
+  return 0x80000000u | (uint32_t) cur_mode | (uint32_t) chan_short << 4 | (uint32_t) dots_style << 5 |
+         (uint32_t) graph_mode << 7 | (uint32_t) scope_mode << 8 | (uint32_t) phase_mode << 9 |
+         (uint32_t) graph_pal << 10;
+}
+
+static void cubic_vis_set(uint32_t v) {
+  if (!(v & 0x80000000u)) return;
+  int m = (int) (v & 15u), ds = (int) ((v >> 5) & 3u);
+  if (m >= MODE_COUNT || ds > 2) return;
+  cur_mode = m;
+  chan_short = (int) ((v >> 4) & 1u);
+  dots_style = ds;
+  graph_mode = (int) ((v >> 7) & 1u);
+  scope_mode = (int) ((v >> 8) & 1u);
+  phase_mode = (int) ((v >> 9) & 1u);
+  graph_pal = (int) ((v >> 10) & 3u);
+  trk_ch_off = 0;
+  mode_dirty = 1;
+}
+
 const ui_skin_t skin_cubic = {
   "cubic",
   cubic_init,
@@ -2418,5 +2555,10 @@ const ui_skin_t skin_cubic = {
   cubic_list,
   cubic_event,
   NULL,
-  cubic_list_rows
+  cubic_list_rows,
+  cubic_vis_get,
+  cubic_vis_set,
+  cubic_theme_count,
+  cubic_theme_name,
+  cubic_theme_set
 };

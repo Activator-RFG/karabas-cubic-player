@@ -79,7 +79,8 @@ typedef struct {
   uint32_t map_hash[4096], map_tick[4096];
 } sid_state_t;
 
-static sid_state_t sid;
+extern uint8_t shared_arena2[];
+#define sid (*(sid_state_t *)(void *)shared_arena2)
 static void sid_hw_on(void);
 static int16_t sid_out[SID_OUT_CHUNK * 2];
 static int sid_service_active;

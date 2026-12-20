@@ -121,7 +121,8 @@ typedef struct {
 
 static zxd_smp_t   D_smp[ZXD_MAX_SMP];
 static zxd_orn_t   D_orn[ZXD_MAX_ORN];
-static zxd_cell_t  D_pats[ZXD_MAX_PAT][ZXD_MAX_ROWS][ZXD_MAX_CH];
+extern uint8_t con_ram[];
+#define D_pats ((zxd_cell_t (*)[ZXD_MAX_ROWS][ZXD_MAX_CH])(void *)con_ram)
 static uint8_t     D_pat_len[ZXD_MAX_PAT];
 static uint8_t     D_orders[ZXD_MAX_POS];
 static uint16_t    D_order_len, D_order_loop;

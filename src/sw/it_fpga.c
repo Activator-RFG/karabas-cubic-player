@@ -20,7 +20,8 @@
 #define IT_RING_SIZE  1024
 #define IT_RING_LOW   512
 
-static uint8_t it_meta[IT_META_BYTES];
+extern uint8_t con_ram[];
+#define it_meta con_ram
 static it_module_t it_mod;
 static it_player_t it_pl;
 static uint8_t *it_file;
@@ -662,7 +663,7 @@ int it_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progress
   uint8_t *pcm_base = (uint8_t *) SDRAM_BASE + it_file_used;
   uint32_t pcm_size = SDRAM_FILE_MAX - it_file_used;
   it_arena_t meta, pcm;
-  it_arena_init(&meta, it_meta, sizeof(it_meta));
+  it_arena_init(&meta, it_meta, IT_META_BYTES);
   it_arena_init(&pcm, pcm_base, pcm_size);
 
   it_diag_t diag;

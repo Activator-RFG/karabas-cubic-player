@@ -1,7 +1,7 @@
 {
     "id": "cubicplayer",
     "name": "Cubic Player",
-    "build": "26121901",
+    "build": "26122001",
     "visible": true,
     "type": "osd",
     "order": 10,

@@ -34,7 +34,8 @@ static uint8_t   H_spin_cnt;
 
 static vgm_huc_t H_psg;
 static uint8_t  *H_rom;        // flat physical ROM in upper SDRAM (CON_UNP_BASE, 1 MB zero-padded)
-static uint8_t   H_rom_sram[65536]; // zero-wait-state SRAM mirror for first 64 KB of HES ROM (0 SDRAM misses!)
+extern uint8_t shared_arena2[];
+#define H_rom_sram shared_arena2
 static uint32_t  H_rom_mask;
 static const uint8_t *H_rd_ptr[8];
 static const uint8_t *H_pc_ptr[8]; // non-NULL for all 8 banks (bank $FF -> con_ram+$E000 idle stub page)
@@ -68,7 +69,7 @@ static void hes_sync_mpr(int i) {
     H_wr_ptr[i] = p;
   } else {
     uint32_t phys = ((uint32_t)bank << 13) & H_rom_mask;
-    const uint8_t *p = (phys < sizeof(H_rom_sram)) ? (H_rom_sram + phys) : (H_rom + phys);
+    const uint8_t *p = (phys < 65536u) ? (H_rom_sram + phys) : (H_rom + phys);
     H_rd_ptr[i] = p;
     H_pc_ptr[i] = p;
     H_wr_ptr[i] = NULL;
@@ -592,7 +593,7 @@ static int hes_start(const uint8_t *raw, uint32_t size, char *title, int title_c
   }
   if (!chunks) { strcpy(err, "HES: no DATA chunk"); return -1; }
   // Mirror first 64 KB of physical HES ROM into zero-wait-state SRAM (eliminates SDRAM fetch latency!)
-  memcpy(H_rom_sram, H_rom, sizeof(H_rom_sram));
+  memcpy(H_rom_sram, H_rom, 65536u);
   for (int i = 0; i < 8; i++) hes_sync_mpr(i);
 
   // Clear 8 KB PCE WRAM + install idle stub at I/O 0x1FF0 (con_ram+$FFF0: CLI; BRA -2)

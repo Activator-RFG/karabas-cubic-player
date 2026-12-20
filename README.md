@@ -1,4 +1,4 @@
-# Cubic Player 1.1 (Karabas Edition)
+# Cubic Player 1.2 (Karabas Edition)
 
 **English** | **[Русский](#русский)**
 
@@ -7,6 +7,23 @@
 ## English
 
 Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Mini (rev A–F)**, and **Karabas Mini G / G2** (Spartan-6 `xc6slx25`) featuring a classic **Open Cubic Player** inspired interface (800×600, 100×50 text/graphics mode), live 256-point stereo FFT analyzers, full FAT32 Long File Name (LFN) + Cyrillic UTF-8 support, subsong navigation, and **130 supported music formats**.
+
+### What's New in v1.2
+
+**Contributed by [@Caasper911](https://github.com/Caasper911/karabas-cubic-player):**
+- **On-device `.m3u` playlist editor** (`L` / `F3`): add (`Ins`/`Q`), remove (`Del`/`X`), reorder (`Shift+↑/↓/Home/End`), clear (`Shift+Del` twice) and save (`S`) editable `.m3u` playlists of up to 500 tracks right on the device; autosave 5 s after the last edit; relative paths compatible with PC players.
+- **Safe SD2 writes:** playlists are written to a hidden `.tmp`, read back and compared, then swapped in through `.bak` with fallback on power loss. Every sector write goes through a write guard (FAT / root / data area only, inside a save window, with `CMD59` CRC16 and read-back verification, 3 tries; first failure latches writes off until reset). FSInfo is never written.
+- **`Esc` cancels loading** of heavy modules and stops playback / auto-advance immediately.
+- **Autoplay / Resume** (`F2`): resumes the last playlist from the stopped track and visualization mode on boot (hold `Esc` at boot to skip). Stored in `/CUBICPL.POS` across two alternating 512-byte slots with sequence number and CRC-32 (FAT/directory untouched after creation).
+- **7 Color Themes** (`F2`): `Classic DOS`, `Midnight`, `Solarized`, `Amber CRT`, `Green CRT`, `Paper White`, and `Light Modern`, switched live and saved in `/CUBICPL.POS`.
+- **Fresh-clone build fix:** restored missing `tremor/libogg/include/ogg/config_types.h`.
+
+**Additional v1.2 improvements & fixes:**
+- **Automatic volume persistence:** keyboard volume (`-` / `+`) is automatically saved to `/CUBICPL.POS` (2 s after the last change and on `F12`) and restored on next boot.
+- **Smooth playback on huge directories:** audio FIFO is now fed during `f_readdir()` (every 8 entries) and inside `qsort()` (every 128 comparisons), eliminating audio dropouts when opening folders with thousands of files.
+- **+476 KB more free SRAM heap (~620 KB total):** mutually exclusive codec BSS buffers (`it_meta`, `s3m_meta`, `D_pats`, `AE_ram`, `g_cpu`, `sid`, `H_rom_sram`, `F_song`/`F_ch`, `X`, `K_ram_orig_8000`) now share two common arenas (`con_ram` and `shared_arena2`), fixing `load failed` / OOM on large `libxmp` modules (`.liq`, `.fnk`, `.dtm`, `.sym`, etc.).
+- **ProTracker `.mod` fixes:** fixed infinite loop on `E60`/`E6x` pattern loops (and 1-minute duration-probe freeze) and exact end-of-song cutoff without re-entering pattern 0.
+- **Playlist UI polish:** uniform green `►` marker for the playing track and clean `My Playlist` header without the unused `size` column.
 
 ### Key Features
 
@@ -33,6 +50,10 @@ Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Min
   - `[` / `]` (or `,` / `.`) Switch subsongs in multi-track formats (`[Sub X/Y]` indicator in status bar)
   - `[F1]` / `[H]` Built-in Help overlay (all controls & supported formats)
   - `[F2]` Sound Banks, MIDI Synth & Tracker Mixer Setup (`.sf2`, `yrw801.rom`, mixer mode saved to `/config/cubicplayer.ini`)
+  - `[L]` / `[F3]` **Playlist editor** — build and edit `.m3u` playlists right on the device: `L` on an `.m3u` edits that file, elsewhere it opens the last one (default `/playlist.m3u`). `Ins`/`Q` adds the selected track (or every track of a directory / `.m3u` / `.ayl`), `Del`/`X` removes, `Shift+↑/↓` (`Shift+Home/End`) reorders, `S` saves now, `Shift+Del` twice clears. Up to 500 tracks; saved to SD2 automatically 5 s after the last edit and when leaving the editor; playback continues through the playlist after leaving its view (♫ marks the playing entry). Paths are written relative to the playlist folder, so the lists also work on a PC
+  - **Autoplay** (`F2` → *Autoplay at start*) — when the core starts, the last playlist resumes from the track where it stopped, with the visualization mode that was on. Hold `Esc` while the core starts to skip it; `Esc` during loading cancels. The position is kept on SD2 in `/CUBICPL.POS`: two 512-byte slots rewritten in place by turns (the FAT and the directory are never written after the file is made, so a power cut can tear only the slot being written while the other keeps the previous position). Stored 5 s into each track and 3 s after the last visualization key, only while Autoplay is on
+  - **Color themes** (`F2` → *Color Theme*, `←`/`→`): Classic DOS, Midnight, Solarized, Amber CRT, Green CRT, Paper White, Light Modern (a light theme in the spirit of VS Code). The theme recolors the whole interface at once and is restored at the next start (kept in `/CUBICPL.POS` on SD2, see above); the analyzer palettes stay on `A`
+  - **Safe SD2 writes** (the only thing the player ever writes to SD2 is an `.m3u`): FAT12/16/32 only (exFAT stays read-only); the file is written to a hidden `.tmp`, read back and compared, then swapped in by rename (the old version is kept as `.bak` until then and is read if a save was interrupted); writes are allowed only into the FAT / directory / data sectors of the volume (never the MBR, boot sector or FSInfo), each block goes with the card's CRC check on at ≤6.25 MHz, is status-checked and read back; the first failed write turns SD2 writes off until reset; read-only `.m3u` files are never overwritten
 
 ### Supported Formats (130 extensions + playlists & sound banks)
 
@@ -69,6 +90,12 @@ Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Min
 | `M` | Toggle Tracker Mixer (`HW FPGA` / `SW CPU`) with live A/B reload |
 | `F1` / `H` | Toggle Help screen |
 | `F2` | Sound Banks, MIDI Synth & Tracker Mixer Setup |
+| `L` / `F3` | Open / close the playlist editor (on an `.m3u`: edit that file) |
+| `Ins` / `Q` | Add the selected track / directory / `.m3u` to the edited playlist |
+| `Del` / `X` | Remove the selected entry (in the editor) |
+| `Shift+↑` / `Shift+↓`, `Shift+Home` / `Shift+End` | Move the entry up / down, to the top / end (in the editor) |
+| `S` | Save the `.m3u` now (in the editor) |
+| `Shift+Del` (twice) | Clear the playlist |
 | `Menu + Esc` | Karabas OSD (Volume, MIDI Synth, Mixer) |
 | `F12` | Soft reset player |
 
@@ -104,6 +131,23 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
 
 Аппаратно-ускоренный мультиформатный музыкальный плеер для **Karabas Go**, **Karabas Mini (rev A–F)** и **Karabas Mini G / G2** (Spartan-6 `xc6slx25`) с классическим интерфейсом в стиле **Open Cubic Player** (800×600, 100×50 символов), живыми 256-точечными стерео FFT-анализаторами, поддержкой длинных имён файлов (LFN + кириллица UTF-8), переключением субтреков и **130 музыкальных форматов**.
 
+### Что нового в v1.2
+
+**Доработки от [@Caasper911](https://github.com/Caasper911/karabas-cubic-player):**
+- **Редактор плейлистов `.m3u` прямо на устройстве** (`L` / `F3`): добавление (`Ins`/`Q`), удаление (`Del`/`X`), перестановка (`Shift+↑/↓/Home/End`), очистка (`Shift+Del` дважды) и сохранение (`S`) до 500 треков; автосохранение через 5 с; относительные пути совместимы с ПК.
+- **Безопасная запись на SD2:** запись через скрытый `.tmp` с обратным чтением, сверкой и ротацией через `.bak`. Защита записи по секторам (только FAT / корень / данные внутри окна сохранения, `CMD59` CRC16 и сверка чтением, 3 попытки; первая ошибка блокирует запись до сброса). FSInfo не пишется.
+- **Отмена загрузки по `Esc`:** прерывает загрузку тяжёлых модулей, останавливает воспроизведение и автопереход.
+- **Автостарт / Resume** (`F2`): при запуске ядра продолжает последний плейлист с последнего трека и восстанавливает режим визуализации (удержание `Esc` при старте пропускает автостарт). Хранится в `/CUBICPL.POS` в двух 512-байтных слотах с номером и CRC-32 (FAT и каталог после создания файла не трогаются).
+- **7 цветовых тем** (`F2`): `Classic DOS`, `Midnight`, `Solarized`, `Amber CRT`, `Green CRT`, `Paper White` и светлая `Light Modern` — мгновенное переключение и сохранение в `/CUBICPL.POS`.
+- **Исправление чистой сборки:** добавлен отсутствовавший `tremor/libogg/include/ogg/config_types.h`.
+
+**Дополнительные улучшения и исправления v1.2:**
+- **Автоматическое сохранение громкости:** уровень громкости (`-` / `+`) автоматически сохраняется в `/CUBICPL.POS` через 2 с после изменения и при `F12` и восстанавливается при следующем запуске.
+- **Плавный звук при открытии огромных папок:** аудио-FIFO подкармливается каждые 8 записей `f_readdir()` и внутри `qsort()` (каждые 128 сравнений) — звук не тормозит даже в папках на тысячи файлов.
+- **+476 КБ свободного SRAM heap (~620 КБ всего):** взаимоисключающие буферы кодеков (`it_meta`, `s3m_meta`, `D_pats`, `AE_ram`, `g_cpu`, `sid`, `H_rom_sram`, `F_song`/`F_ch`, `X`, `K_ram_orig_8000`) объединены в две общие арены (`con_ram` и `shared_arena2`) — исправлена ошибка `load failed` / нехватка памяти на крупных модулях `libxmp` (`.liq`, `.fnk`, `.dtm`, `.sym` и др.).
+- **Исправления ProTracker `.mod`:** исправлено бесконечное зацикливание `E60`/`E6x` (и минутное зависание при подсчёте длительности) и точное окончание трека без лишнего захода в паттерн 0.
+- **Полировка UI плейлиста:** единый зелёный треугольник `►` у играющего трека и чистая шапка `My Playlist` без лишней колонки `size`.
+
 ### Основные возможности
 
 - **Аппаратное ускорение на FPGA (75 МГц VexRiscv RV32IM + 32 МБ SDRAM + 3 МБ SRAM):**
@@ -129,6 +173,10 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
   - `[` / `]` (или `,` / `.`) Переключение субтреков в мультитрековых форматах (индикатор `[Sub X/Y]` в нижней строке статуса)
   - `[F1]` / `[H]` Встроенное окно справки (клавиши управления и список всех форматов)
   - `[F2]` Настройка звуковых банков, MIDI-синтезатора и микшера (`.sf2`, `yrw801.rom`, режим микшера в `/config/cubicplayer.ini`)
+  - `[L]` / `[F3]` **Редактор плейлистов** — создание и правка `.m3u` прямо на устройстве: `L` на файле `.m3u` открывает его, в остальных случаях — последний редактировавшийся (по умолчанию `/playlist.m3u`). `Ins`/`Q` добавляет выбранный трек (или все треки папки / `.m3u` / `.ayl`), `Del`/`X` удаляет, `Shift+↑/↓` (`Shift+Home/End`) меняет порядок, `S` — сохранить сейчас, `Shift+Del` дважды — очистка. До 500 треков; сохраняется на SD2 через 5 с после последней правки и при выходе из редактора; воспроизведение идёт по плейлисту и после выхода из него (♫ отмечает играющий трек). Пути пишутся относительно папки плейлиста — файл работает и на ПК
+  - **Автостарт** (`F2` → *Autoplay at start*) — при запуске ядра последний плейлист продолжает играть с трека, на котором остановились, с тем же режимом визуализации. Удерживайте `Esc` при запуске ядра, чтобы пропустить автостарт; `Esc` во время загрузки отменяет её. Позиция хранится на SD2 в `/CUBICPL.POS`: два слота по 512 байт перезаписываются на месте по очереди (FAT и каталог после создания файла не пишутся, поэтому отключение питания может испортить только записываемый слот, а другой сохраняет предыдущую позицию). Запись — через 5 с после начала каждого трека и через 3 с после последнего переключения визуализации, только при включённом автостарте
+  - **Цветовые темы** (`F2` → *Color Theme*, `←`/`→`): Classic DOS, Midnight, Solarized, Amber CRT, Green CRT, Paper White, Light Modern (светлая, в духе VS Code). Тема перекрашивает весь интерфейс сразу и восстанавливается при следующем запуске (хранится в `/CUBICPL.POS` на SD2, см. выше); палитры анализатора по-прежнему на `A`
+  - **Безопасная запись на SD2** (плеер пишет на SD2 только `.m3u`): только FAT12/16/32 (exFAT — только чтение); файл пишется во скрытый `.tmp`, перечитывается и сравнивается, затем подменяет старый переименованием (старая версия до этого хранится как `.bak` и читается, если сохранение прервалось); запись разрешена только в сектора FAT / каталогов / данных тома (MBR, загрузочный сектор и FSInfo недоступны), каждый блок пишется с включённой проверкой CRC в карте на ≤6.25 МГц, проверяется статус и читается обратно; первая же ошибка записи отключает запись на SD2 до сброса; `.m3u` с атрибутом «только чтение» не перезаписываются
 
 ### Поддерживаемые форматы (130 расширений + плейлисты и банки)
 
@@ -165,6 +213,12 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
 | `M` | Переключить трекерный микшер (`HW FPGA` / `SW CPU`) с мгновенным A/B-перезапуском |
 | `F1` / `H` | Открыть / закрыть окно справки (Help) |
 | `F2` | Настройка банков `.sf2` / `yrw801.rom`, MIDI-синтезатора и микшера |
+| `L` / `F3` | Открыть / закрыть редактор плейлиста (на `.m3u` — править этот файл) |
+| `Ins` / `Q` | Добавить выбранный трек / папку / `.m3u` в редактируемый плейлист |
+| `Del` / `X` | Удалить выбранную запись (в редакторе) |
+| `Shift+↑` / `Shift+↓`, `Shift+Home` / `Shift+End` | Переместить запись вверх / вниз, в начало / конец (в редакторе) |
+| `S` | Сохранить `.m3u` сейчас (в редакторе) |
+| `Shift+Del` (дважды) | Очистить плейлист |
 | `Menu + Esc` | Системное OSD-меню Karabas (Громкость, MIDI Synth, Mixer) |
 | `F12` | Мягкий сброс плеера |
 

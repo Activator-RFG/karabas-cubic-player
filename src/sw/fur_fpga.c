@@ -346,9 +346,10 @@ typedef struct {
 } fur_ch_t;
 
 // ---- Engine globals ----
-static fur_song_t   F_song;
+extern uint8_t shared_arena2[];
+#define F_song (*(fur_song_t *)(void *)shared_arena2)
 static fur_arena_t  F_arena;
-static fur_ch_t     F_ch[FUR_MAX_CH];
+#define F_ch   ((fur_ch_t *)(void *)(shared_arena2 + 45056u))
 
 // Chip backends
 static vgm_ay_t     F_ay[4];
@@ -2307,7 +2308,7 @@ int fur_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progres
   }
 
   // Initialize per-channel states
-  memset(F_ch, 0, sizeof(F_ch));
+  memset(F_ch, 0, sizeof(fur_ch_t) * FUR_MAX_CH);
   memset(F_vu, 0, sizeof(F_vu));
   for (int gch = 0; gch < F_song.nch; gch++) {
     const fur_chip_t *chip = &F_song.chips[F_song.ch_chip[gch]];

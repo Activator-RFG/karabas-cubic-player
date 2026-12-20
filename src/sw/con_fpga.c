@@ -9,7 +9,8 @@
 #include "player_info.h"
 #include "mmio.h"
 
-uint8_t con_ram[65536];
+uint8_t con_ram[65536 + 256] __attribute__((aligned(8)));
+uint8_t shared_arena2[68 * 1024] __attribute__((aligned(8)));
 int con_req_subsong = -1;
 
 static const con_backend_t *C_be;

@@ -47,7 +47,7 @@ typedef struct {
 } con_backend_t;
 
 // Shared 64 KB SRAM work buffer (only one console engine is active at a time)
-extern uint8_t con_ram[65536];
+extern uint8_t con_ram[65536 + 256];
 // Optional 0-based subsong override (-1 = file default) used during con_subsong() re-init
 extern int con_req_subsong;
 

@@ -110,7 +110,7 @@ C_SRCS = [
     "main.c", "player.c", "player_info.c", "ui_skin.c", "skin_cubic.c", "ui.c",
     "fonts.c", "gfx.c", "fpga.c", "xm_fpga.c", "ay_fpga.c", "analysis.c", "sound.c",
     "rpc.c", "settings.c", "spi.c", "sd.c", "diskio.c", "fs.c", "browser.c",
-    "playlist.c", "syscalls.c",
+    "playlist.c", "userpl.c", "resume.c", "syscalls.c",
     "it/it_parser.c", "it/it_player.c", "src.c", "fmt.c", "audio.c", "mixer.c",
     "fastmix.c", "mod_fpga.c", "plog.c", "it_fpga.c", "s3m_fpga.c", "stm_fpga.c",
     "sid_fpga.c", "sid_cpu.c", "mp3_fpga.c", "xmp_fpga.c", "sf2_synth.c", "midi_fpga.c", "wav_fpga.c", "ogg_fpga.c", "resample.c",

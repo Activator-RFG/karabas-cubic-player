@@ -139,7 +139,8 @@ static uint32_t s3m_dbg_frames;
 #ifdef HOST
 int s3m_solo_ch = -1;   /* host render diagnostic: mix only this channel */
 #endif
-static uint8_t s3m_meta[S3M_META_BYTES];
+extern uint8_t con_ram[];
+#define s3m_meta con_ram
 static s3m_module_t s3m_mod;
 static uint8_t *s3m_file;
 static uint32_t s3m_file_size;
@@ -2032,7 +2033,7 @@ int s3m_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progres
       pcm_size = SDRAM_FILE_MAX - used;
     } else {
       pcm_base = s3m_meta;
-      pcm_size = sizeof(s3m_meta);
+      pcm_size = S3M_META_BYTES;
     }
   }
   

@@ -130,7 +130,8 @@ typedef struct {
   rs_t rs;
 } xm_t;
 
-static xm_t X;
+extern uint8_t shared_arena2[];
+#define X (*(xm_t *)(void *)shared_arena2)
 static int32_t mixbuf[XM_MIXBUF * 2];
 static uint8_t mix_skip[XM_CH];
 #ifdef XM_PROFILE

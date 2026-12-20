@@ -10,6 +10,9 @@ typedef struct {
   const char *path;
   const fs_entry_t *ent;
   int nent, sel, top;
+  int user_list;                // 1: the list is the user playlist (My Playlist)
+  int user_play;                // its entry that plays, -1 none
+  uint32_t list_gen;            // bumped when the entries change in place (edit of the playlist)
 
   int playing;
   int paused;
@@ -60,7 +63,9 @@ typedef struct {
   // Built-in Help & Sound Banks Setup overlays (F1/H, F2)
   int help_open;
   int setup_open;
-  int setup_sel;                // 0=MIDI Synth, 1=Tracker Mixer, 2..N=scanned SF2/ROM entries
+  int setup_sel;                // 0=MIDI Synth, 1=Tracker Mixer, 2=Autoplay, 3=Color theme, 4..N=scanned SF2/ROM entries
+  int autoplay;                 // 1: My Playlist resumes at the start of the core
+  int theme;                    // the color theme (ui_skin_t theme_*)
   int setup_nslots;             // total selectable items in setup screen
   int setup_nsf2;               // number of discovered .sf2 files
   int setup_nrom;               // number of discovered .rom files
@@ -107,6 +112,11 @@ typedef struct {
   int  (*event)(const skin_event_t *e);   // returns 1 if handled (triggers redraw)
   void (*unload)(void);
   int  (*list_rows)(void);                // rows visible in the file list
+  uint32_t (*vis_get)(void);              // the visualization mode packed (saved over power off)
+  void (*vis_set)(uint32_t v);            // put back a vis_get() value; out of range is ignored
+  int  (*theme_count)(void);              // color themes (0: the skin has none)
+  const char *(*theme_name)(int t);
+  void (*theme_set)(int t);               // takes effect at once; out of range is ignored
 } ui_skin_t;
 
 extern const ui_skin_t skin_cubic;

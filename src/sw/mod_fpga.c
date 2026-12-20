@@ -387,7 +387,7 @@ static void parse_row(void) {
         break;
       case 0xE:
         if ((b3 & 0xF0) == 0x60) {
-          if ((b3 & 0x0F) == 0) { M.loop_row = M.row; M.loop_count = -1; }
+          if ((b3 & 0x0F) == 0) { M.loop_row = M.row; }
           else M.loop_jump = b3 & 0x0F;
         }
         break;
@@ -547,6 +547,7 @@ static void next_row(void) {
       apply_tick();
       return;
     }
+    M.loop_count = -1;
   }
 
   M.row++;
@@ -693,7 +694,7 @@ static void mix(int n) {
  * (with a margin), like it_len_loop in it_fpga.c: the bar, the reported length
  * and the playback then agree and the player can go to the next file. */
 static void mod_check_end(void) {
-  if (M.active && mod_total_ms && mod_elapsed_ms > mod_total_ms + 1500u) {
+  if (M.active && (M.loops > 0 || (mod_total_ms && mod_elapsed_ms >= mod_total_ms))) {
     M.active = 0;
     M.ended = 1;
   }
@@ -716,7 +717,10 @@ void fpga_mod_service(void) {
       mod_elapsed_ms += rem / 48000u;
       mod_elapsed_rem = rem % 48000u;
     }
-    if (M.tick_left <= 0) next_tick();
+    if (M.tick_left <= 0) {
+      next_tick();
+      mod_check_end();
+    }
   }
   mod_check_end();
 }

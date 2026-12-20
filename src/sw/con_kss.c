@@ -31,7 +31,8 @@ static uint8_t        K_ay_reg, K_fm_reg;
 static uint8_t        K_scc_shadow[0x90];
 static uint8_t        K_scc_bank_reg;
 static uint8_t        K_scc_en;
-static uint8_t        K_ram_orig_8000[0x4000]; // backup of base RAM at 0x8000..0xBFFF for bank 0 restore
+extern uint8_t shared_arena2[];
+#define K_ram_orig_8000 shared_arena2 // backup of base RAM at 0x8000..0xBFFF for bank 0 restore
 
 static uint16_t       K_init_addr, K_play_addr;
 static uint16_t       K_first_track, K_last_track;

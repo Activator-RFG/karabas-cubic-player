@@ -3,10 +3,10 @@
 #include "playlist.h"
 #include "fmt.h"
 
-#define PLAYLIST_MAX  (64u * 1024u)
 #define PLAYLIST_PATH (FS_PATH_MAX * 2)
 
 typedef int (*line_parser_t)(const char *line, const char *base, char *out, int cap);
+static int keep_all;      // playlist_load_all(): the lines of unknown formats stay too
 
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
@@ -91,7 +91,7 @@ static int ayl_line(const char *raw, const char *base, char *out, int cap) {
   if (!line[0] || line[0] == '<' || line[0] == '>' || line[0] == '#' || line[0] == ';')
     return 1;
   if (is_meta(line)) return 1;
-  if (!fmt_supported(line)) return 1;
+  if (!keep_all && !fmt_supported(line)) return 1;
   return resolve(base, line, out, cap) == 0 ? 0 : -2;
 }
 
@@ -112,6 +112,7 @@ static line_parser_t parser_for(const char *name) {
 }
 
 int playlist_supported(const char *name) { return name && parser_for(name) != NULL; }
+int playlist_is_m3u(const char *name) { return name && ext_eq(name, "m3u"); }
 
 static char *copy_str(const char *s) {
   size_t n = strlen(s) + 1;
@@ -130,14 +131,28 @@ static void dir_of(const char *path, char *out, int cap) {
   else *slash = 0;
 }
 
+static int load(const char *path, fs_entry_t **out, line_parser_t parse);
+
 int playlist_load(const char *path, fs_entry_t **out) {
+  keep_all = 0;
+  return load(path, out, parser_for(path));
+}
+
+int playlist_load_all(const char *path, fs_entry_t **out) {
+  keep_all = 1;
+  int n = load(path, out, ayl_line);     // an .m3u, also under another name (its .bak)
+  keep_all = 0;
+  return n;
+}
+
+static int load(const char *path, fs_entry_t **out, line_parser_t parse) {
   *out = NULL;
-  line_parser_t parse = parser_for(path);
   if (!parse) return -2;
   FIL f;
   if (fs_open(path, &f) != 0) return -2;
   FSIZE_t sz = f_size(&f);
-  if (sz == 0 || sz > PLAYLIST_MAX) { f_close(&f); return -4; }
+  if (sz == 0) { f_close(&f); return 0; }          // an empty playlist
+  if (sz > PLAYLIST_MAX) { f_close(&f); return -4; }
   char *buf = malloc((size_t) sz + 1);
   if (!buf) { f_close(&f); return -3; }
   UINT got = 0;

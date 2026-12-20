@@ -12,7 +12,8 @@
 #define FLAG_C 0x01
 
 /* One CPU: the firmware has no reliable heap for a 64 KB block, so it lives in .bss. */
-static m6502_t g_cpu;
+extern uint8_t con_ram[];
+#define g_cpu (*(m6502_t *)(void *)con_ram)
 m6502_t *m6502_new(void) {
   memset(&g_cpu, 0, sizeof(g_cpu));
   return &g_cpu;

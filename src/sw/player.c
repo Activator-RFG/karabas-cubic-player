@@ -18,6 +18,7 @@
 #include "fpga.h"
 #include "plog.h"
 #include "src.h"
+#include "resume.h"
 #include "fur_fpga.h"
 #include "audio.h"
 #include "player_info.h"
@@ -35,6 +36,7 @@
 #include "con_fpga.h"
 #include "wav_fpga.h"
 #include "settings.h"
+#include "userpl.h"
 
 #define ROWS ui_list_rows()
 #define HEAVY_CHANNELS 64       // hardware mixer + fast integer FFT handle up to 64 channels
@@ -50,8 +52,35 @@ const char *player_cur_path(void) { return loading_path[0] ? loading_path : cur_
 /* Set when the selector was moved onto the entry that is playing: Enter then
    restarts it instead of skipping to the next file (see the Enter case). */
 static int restart_armed;
-enum { PLAY_CTX_DIR = 0, PLAY_CTX_PLAYLIST = 1 };
+enum { PLAY_CTX_DIR = 0, PLAY_CTX_PLAYLIST = 1, PLAY_CTX_USER = 2 };
 static int play_ctx;
+/* My Playlist (userpl.c, an .m3u on SD2): the entry that plays in PLAY_CTX_USER, the time of the
+   last edit (the .m3u is saved 5 s later, or at once when the list view is left / S), the first
+   Shift+Del press (clear). */
+static int pl_cur = -1;
+static uint32_t pl_edit_t, pl_clear_t;
+static uint32_t pl_gen;
+static int pl_save_failed;
+/* Autoplay (F2 setup, kept in resume.c on SD2): while it is on, the position is stored once a My
+ * Playlist track has played 5 s and the visualization 3 s after the last mode key (fast skipping
+ * or mode flipping writes nothing) */
+static int autoplay;
+static int resume_due, vis_due;
+static uint32_t resume_t0, vis_t0;
+/* The color theme (F2), stored 2 s after the last change, whatever Autoplay is */
+static int theme_cur, theme_due;
+static uint32_t theme_t0;
+static resume_t boot_rs;       /* the stored state, read once at the start */
+static int boot_have;
+static int volume_setting = 64;
+static int vol_saved = 0;
+static uint32_t opts_word(void) {
+  uint32_t w = (autoplay ? RESUME_OPT_AUTOPLAY : 0) | ((uint32_t) theme_cur << RESUME_OPT_THEME_SHIFT);
+  if (vol_saved) w |= RESUME_OPT_VOL_SET | (((uint32_t) volume_setting & 0x7Fu) << RESUME_OPT_VOL_SHIFT);
+  return w;
+}
+static int autoplay_on(void) { return autoplay; }
+static int pl_fs_changed;     /* a save wrote SD2: the directory list is re-read on the way back */
 
 static int np_on;
 static char np_fmt[8], np_title[128];
@@ -60,13 +89,13 @@ static uint32_t np_start, np_cur, np_total, np_us;
 static int np_pos_sec;
 static uint32_t nav_t;
 static int spectrum_on = 1;
-static int volume_setting = 64;
 static int osd_raw = -1;
 static int osd_midi_raw = -1;
 static int osd_mixer_raw = -1;
 static int help_open = 0;
 static int setup_open = 0;
 static int setup_sel = 0;
+#define SETUP_FIXED 4   /* MIDI Synth, Tracker Mixer, Autoplay, Color theme; then .sf2 / .rom */
 #define SETUP_MAX_SF2 12
 #define SETUP_MAX_ROM 8
 static char setup_sf2_list[SETUP_MAX_SF2][96];
@@ -111,6 +140,9 @@ static void view_fill(int audio) {
   V.nent = br.nent;
   V.sel = br.sel;
   V.top = br.top;
+  V.user_list = br.user;
+  V.user_play = (playing && play_ctx == PLAY_CTX_USER) ? pl_cur : -1;
+  V.list_gen = pl_gen;
   V.playing = playing;
   V.now = np_on;
   V.status = msg;
@@ -187,7 +219,9 @@ static void view_fill(int audio) {
   V.setup_sel = setup_sel;
   V.setup_nsf2 = setup_nsf2;
   V.setup_nrom = setup_nrom;
-  V.setup_nslots = 2 + setup_nsf2 + setup_nrom;
+  V.setup_nslots = SETUP_FIXED + setup_nsf2 + setup_nrom;
+  V.autoplay = autoplay;
+  V.theme = theme_cur;
   V.setup_sf2_list = setup_sf2_list;
   V.setup_rom_list = setup_rom_list;
   V.hw_mixer_mode = audio_hw_mixer_enabled();
@@ -283,7 +317,7 @@ static void setup_scan_banks(void) {
   for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
     setup_scan_dir(dirs[i]);
   }
-  int total = 2 + setup_nsf2 + setup_nrom;
+  int total = SETUP_FIXED + setup_nsf2 + setup_nrom;
   if (setup_sel >= total) setup_sel = 0;
 }
 
@@ -407,6 +441,71 @@ static void progress(uint32_t done, uint32_t total) {
   }
 }
 
+// A short press must not be missed while the skip loop is busy starting engines.
+static int esc_down(void) {
+  uint32_t k0 = R_KBD0, k1 = R_KBD1;
+  uint8_t keys[6] = { (uint8_t) (k0 >> 8), (uint8_t) (k0 >> 16), (uint8_t) (k0 >> 24),
+                      (uint8_t) k1, (uint8_t) (k1 >> 8), (uint8_t) (k1 >> 16) };
+  for (int i = 0; i < 6; i++) if (keys[i] == K_ESC) return 1;
+  return 0;
+}
+
+static int load_cancelled;   /* the last play_file() was stopped by Esc */
+
+// Start one track by its absolute path (the caller sets play_ctx). 1 when it plays.
+static int play_file(const char *full, const char *name, uint32_t size) {
+  const fmt_module_t *m = fmt_by_ext(name);
+  if (!m) { status("no player for this format"); draw_view(); return 0; }
+  load_cancelled = 0;
+  FIL f;
+  if (fs_open(full, &f) != 0) { status("can't open the file"); draw_view(); return 0; }
+  uint32_t file_size = size ? size : (uint32_t) f_size(&f);
+  fmt_stop();
+  playing = 0;
+  status("sending...");
+  np_begin(m, name);
+  draw_view();
+  play_src_t src = { &f, NULL };
+  playing_sd1 = 0;
+  { char *q = str_cpy(loading_path, full); (void) q; }
+  src_cancel_begin(esc_down);          /* Esc aborts the load: the module's reads fail */
+  int rc = m->play(&src, file_size, progress);
+  load_cancelled = src_cancel_end() || esc_down();
+  loading_path[0] = 0;
+  f_close(&f);
+  if (load_cancelled) {
+    /* Esc after the last read (while the module was parsing): drop what it started */
+    if (rc == 0) fmt_stop();
+    np_on = 0;
+    status("loading cancelled");
+    update_view();
+    return 0;
+  }
+  if (rc == 0) {
+    { char *q = str_cpy(cur_path, full); (void) q; }
+    playing = 1;
+    fmt_pause(0);                    /* a new track always starts playing */
+    fmt_set_volume(volume_setting);
+    /* Pre-fill DAC FIFO cushion (>135 ms) BEFORE resetting underrun stats so U starts at 0. */
+    if (mp3_active() || flac_fpga_active() || ogg_fpga_active() || wav_fpga_active()
+        || cop_fpga_active() || tfm_fpga_active() || fur_fpga_active() || vgm_fpga_active()
+        || ay_emul_active() || con_active()
+        || fpga_tracker_mixer_kind() == 1) {
+      for (int p = 0; p < 32 && audio_free() >= 1800; p++) fmt_service();
+    }
+    audio_reset_stats();
+    mix_t0 = R_US; mix_w0 = audio_written(); mix_msg[0] = 0;
+    playing_status(m, 0, name);
+    resume_due = play_ctx == PLAY_CTX_USER;
+    resume_t0 = R_US;
+  } else {
+    np_on = 0;
+    status(m->error ? m->error() : fmt_error());
+  }
+  update_view();
+  return rc == 0;
+}
+
 static int play_selected(void) {
   const fs_entry_t *e = browser_selected(&br);
   if (!e) return 0;
@@ -436,44 +535,10 @@ static int play_selected(void) {
     load_opl4_rom_ui(full);
     return 1;
   }
-  const fmt_module_t *m = fmt_by_ext(e->name);
-  if (!m) { status("no player for this format"); draw_view(); return 0; }
-  FIL f;
-  if (fs_open(full, &f) != 0) { status("can't open the file"); draw_view(); return 0; }
-  uint32_t file_size = e->size ? e->size : (uint32_t) f_size(&f);
-  play_ctx = br.playlist ? PLAY_CTX_PLAYLIST : PLAY_CTX_DIR;
-  fmt_stop();
-  playing = 0;
-  status("sending...");
-  np_begin(m, e->name);
-  draw_view();
-  play_src_t src = { &f, NULL };
-  playing_sd1 = 0;
-  { char *q = str_cpy(loading_path, full); (void) q; }
-  int rc = m->play(&src, file_size, progress);
-  loading_path[0] = 0;
-  f_close(&f);
-  if (rc == 0) {
-    { char *q = str_cpy(cur_path, full); (void) q; }
-    playing = 1;
-    fmt_pause(0);                    /* a new track always starts playing */
-    fmt_set_volume(volume_setting);
-    /* Pre-fill DAC FIFO cushion (>135 ms) BEFORE resetting underrun stats so U starts at 0. */
-    if (mp3_active() || flac_fpga_active() || ogg_fpga_active() || wav_fpga_active()
-        || cop_fpga_active() || tfm_fpga_active() || fur_fpga_active() || vgm_fpga_active()
-        || ay_emul_active() || con_active()
-        || fpga_tracker_mixer_kind() == 1) {
-      for (int p = 0; p < 32 && audio_free() >= 1800; p++) fmt_service();
-    }
-    audio_reset_stats();
-    mix_t0 = R_US; mix_w0 = audio_written(); mix_msg[0] = 0;
-    playing_status(m, 0, e->name);
-  } else {
-    np_on = 0;
-    status(m->error ? m->error() : fmt_error());
-  }
-  update_view();
-  return rc == 0;
+  if (!fmt_by_ext(e->name)) { status("no player for this format"); draw_view(); return 0; }
+  if (br.user) { play_ctx = PLAY_CTX_USER; pl_cur = br.sel; }
+  else play_ctx = br.playlist ? PLAY_CTX_PLAYLIST : PLAY_CTX_DIR;
+  return play_file(full, e->name, e->size);
 }
 
 static void reload_current_track(void) {
@@ -515,20 +580,29 @@ static void set_hw_mixer_ui(int new_hw) {
   draw_view();
 }
 
-// A short press must not be missed while the skip loop is busy starting engines.
-static int esc_down(void) {
-  uint32_t k0 = R_KBD0, k1 = R_KBD1;
-  uint8_t keys[6] = { (uint8_t) (k0 >> 8), (uint8_t) (k0 >> 16), (uint8_t) (k0 >> 24),
-                      (uint8_t) k1, (uint8_t) (k1 >> 8), (uint8_t) (k1 >> 16) };
-  for (int i = 0; i < 6; i++) if (keys[i] == K_ESC) return 1;
-  return 0;
-}
-
 // The next file of the SD2 list (the current directory) that actually plays. Files that the
 // registry does not know and files whose engine refuses to start are skipped, one after another;
 // Esc interrupts the search and the end of the list stops it. It does not wrap.
 static int next_track(void) {
   if (playing_sd1) return 0;
+  if (play_ctx == PLAY_CTX_USER) {
+    /* My Playlist plays on whatever the panel shows: the entries are not the browser's */
+    const fs_entry_t *pe = userpl_entries();
+    for (int i = pl_cur + 1; i < userpl_count(); i++) {
+      if (!fmt_supported(pe[i].name)) continue;
+      if (esc_down()) return -1;
+      pl_cur = i;
+      if (br.user) {
+        br.sel = i;
+        if (br.sel < br.top) br.top = br.sel;
+        if (br.sel >= br.top + ROWS) br.top = br.sel - ROWS + 1;
+      }
+      if (play_file(pe[i].path, pe[i].name, pe[i].size)) return 1;
+      if (load_cancelled) return -1;
+    }
+    return 0;
+  }
+  if (br.user) return 0;   /* the directory of this track is not on the panel now */
   for (int i = br.sel + 1; i < br.nent; i++) {
     if (br.ent[i].dir || !fmt_supported(br.ent[i].name)) continue;
     if (esc_down()) return -1;   /* the user cancelled the search */
@@ -536,14 +610,245 @@ static int next_track(void) {
     if (br.sel < br.top) br.top = br.sel;
     if (br.sel >= br.top + ROWS) br.top = br.sel - ROWS + 1;
     if (play_selected()) return 1;
+    if (load_cancelled) return -1;
   }
   return 0;
+}
+
+// ---- My Playlist: Ins/Q add, Del/X remove, Shift+Up/Down/Home/End move, L/F3 show / hide ----
+
+// The header of the list view: the .m3u, " *" while it has changes not saved.
+static void pl_title(void) {
+  if (!br.user) return;
+  char *q = br.path, *end = br.path + sizeof(br.path) - 3;
+  for (const char *p = userpl_file(); *p && q < end; p++) *q++ = *p;
+  if (userpl_dirty()) { *q++ = ' '; *q++ = '*'; }
+  *q = 0;
+}
+
+// Open an .m3u for editing; 1 ok. The changes of the list open before are saved first.
+static int pl_open(const char *path) {
+  if (userpl_loaded() && str_eq(path, userpl_file())) return 1;
+  if (userpl_dirty()) {
+    int rc = userpl_save(playing ? idle_service : NULL);
+    if (rc != FS_SAVE_OK) { status(fs_save_error(rc)); return 0; }
+  }
+  int rc = userpl_open(path);
+  if (rc) { status(userpl_open_error(rc)); return 0; }
+  if (play_ctx == PLAY_CTX_USER) play_ctx = PLAY_CTX_DIR;   /* the list that plays is gone */
+  pl_cur = -1;
+  settings_save_pl_file(path);
+  return 1;
+}
+
+// 1 when the list can be shown and edited: the first time, the .m3u of the last session
+static int pl_load(void) {
+  if (userpl_loaded()) return 1;
+  char saved[FS_PATH_MAX];
+  if (settings_load_pl_file(saved, sizeof(saved)) != 0 || !saved[0]) str_cpy(saved, USERPL_DEFAULT);
+  if (userpl_open(saved) == 0) return 1;
+  if (!str_eq(saved, USERPL_DEFAULT)) return pl_open(USERPL_DEFAULT);   /* that file is gone */
+  int rc = userpl_open(USERPL_DEFAULT);
+  if (rc) { status(userpl_open_error(rc)); return 0; }
+  return 1;
+}
+
+static void pl_save_now(void) {
+  if (!userpl_dirty()) return;
+  status("saving playlist...");
+  update_list_view();
+  int rc = userpl_save(playing ? idle_service : NULL);
+  pl_save_failed = rc != FS_SAVE_OK;
+  if (rc == FS_SAVE_OK) {
+    pl_fs_changed = 1;
+    char b[64], *q = str_cpy(b, "saved ");
+    const char *f = userpl_file(), *nm = f;
+    for (const char *p = f; *p; p++) if (*p == '/') nm = p + 1;
+    str_ncpy(q, nm, (int) sizeof(b) - (int) (q - b));
+    status(b);
+  } else {
+    status(fs_save_error(rc));
+  }
+  pl_title();
+  pl_gen++;
+}
+
+// The entries changed: the panel takes the new list, the save is scheduled.
+static void pl_changed(void) {
+  browser_user_sync(&br, userpl_entries(), userpl_count());
+  pl_title();
+  if (br.sel >= br.top + ROWS) br.top = br.sel - ROWS + 1;
+  pl_gen++;
+  pl_edit_t = R_US;
+  pl_save_failed = 0;
+}
+
+static int keep_track(const char *name, int dir) { return !dir && fmt_supported(name); }
+
+static void pl_status_count(const char *head, int n) {
+  char b[64], *q = str_cpy(b, head);
+  q = u2s(q, (uint32_t) n, 0);
+  q = str_cpy(q, " (");
+  q = u2s(q, (uint32_t) userpl_count(), 0);
+  *q++ = '/';
+  q = u2s(q, USERPL_MAX, 0);
+  str_cpy(q, ")");
+  status(b);
+}
+
+// Add the selected entry: a track, every track of a directory (not its subdirectories), or every
+// track of an .m3u / .ayl. The cursor steps down after a track so Ins can be pressed in a row.
+static void pl_add_selected(void) {
+  const fs_entry_t *e = browser_selected(&br);
+  if (!e) return;
+  if (br.user) { status("already in the playlist"); return; }
+  if (!pl_load()) return;
+  char full[FS_PATH_MAX + FS_NAME_MAX + 2];
+  if (browser_selected_path(&br, full, sizeof(full)) != 0) { status("path too long"); return; }
+  int added = 0, rc = 0, skipped = 0;
+  if (e->dir) {
+    fs_entry_t *lst = NULL;
+    int n = fs_list_alloc(full, &lst, keep_track, playing ? idle_service : NULL);
+    if (n < 0) { status(n == -3 ? "SD2: too many files (RAM)" : "SD2: can't open the directory"); return; }
+    for (int i = 0; i < n; i++) {
+      char p[USERPL_PATH_MAX + 2];
+      int fl = str_len(full), nl = str_len(lst[i].name);
+      if (fl + 1 + nl > USERPL_PATH_MAX) { skipped++; continue; }
+      char *q = str_cpy(p, full);
+      *q++ = '/';
+      str_cpy(q, lst[i].name);
+      rc = userpl_add(p, lst[i].size);
+      if (rc == -2) { skipped++; rc = 0; continue; }
+      if (rc) break;
+      added++;
+    }
+    fs_free_list(lst, n);
+  } else if (playlist_supported(e->name)) {
+    fs_entry_t *lst = NULL;
+    int n = playlist_load(full, &lst);
+    if (n < 0) { status("can't read the playlist file"); return; }
+    for (int i = 0; i < n; i++) {
+      rc = userpl_add(lst[i].path, 0);
+      if (rc == -2) { skipped++; rc = 0; continue; }
+      if (rc) break;
+      added++;
+    }
+    fs_free_list(lst, n);
+  } else if (fmt_supported(e->name)) {
+    rc = userpl_add(full, e->size);
+    if (rc == 0) {
+      added = 1;
+      if (br.sel + 1 < br.nent) br.sel++;
+    }
+  } else {
+    status("not a music file");
+    return;
+  }
+  if (added) pl_changed();
+  if (rc == -1) pl_status_count("playlist full, added ", added);
+  else if (rc == -3) pl_status_count("no memory, added ", added);
+  else if (rc == -2 || (!added && skipped)) status("path too long for the playlist");
+  else pl_status_count("+ playlist: ", added);
+}
+
+static void pl_remove_selected(void) {
+  if (!br.user || br.sel < 0 || br.sel >= br.nent) return;
+  int i = br.sel;
+  if (userpl_remove(i) != 0) return;
+  if (play_ctx == PLAY_CTX_USER) {
+    if (i < pl_cur) pl_cur--;
+    else if (i == pl_cur) pl_cur = i - 1;   /* the track plays on; the one after it is next */
+  }
+  pl_changed();
+  pl_status_count("removed, left ", userpl_count());
+}
+
+static void pl_move(int dir) {
+  int i = br.sel, j = i + dir;
+  if (!br.user || j < 0 || j >= br.nent) return;
+  if (userpl_swap(i, j) != 0) return;
+  if (play_ctx == PLAY_CTX_USER) {
+    if (pl_cur == i) pl_cur = j;
+    else if (pl_cur == j) pl_cur = i;
+  }
+  br.sel = j;
+  if (br.sel < br.top) br.top = br.sel;
+  pl_changed();
+}
+
+static void pl_clear(void) {
+  if (!br.user) return;
+  if (!userpl_count()) { status("the playlist is empty"); return; }
+  if (!pl_clear_t || (uint32_t) (R_US - pl_clear_t) > 2000000u) {
+    pl_clear_t = R_US;
+    status("Shift+Del again: clear the playlist");
+    return;
+  }
+  pl_clear_t = 0;
+  userpl_clear();
+  if (play_ctx == PLAY_CTX_USER) pl_cur = -1;
+  br.sel = br.top = 0;
+  pl_changed();
+  status("playlist cleared");
+}
+
+// L / F3: leave the list view (saving), or open it: on an .m3u of the file selector that file,
+// else the .m3u edited last.
+// Back from the list view to the directory (saving the list first).
+static void pl_leave_view(void) {
+  pl_save_now();
+  browser_up(&br, keep, playing ? idle_service : NULL);
+  if (pl_fs_changed && !br.playlist) {
+    /* the .m3u may be new: list the directory again, the cursor stays on the same name */
+    char name[FS_NAME_MAX + 1];
+    const fs_entry_t *e = browser_selected(&br);
+    str_ncpy(name, e ? e->name : "", sizeof(name));
+    if (browser_reload(&br, keep, playing ? idle_service : NULL) >= 0) {
+      for (int i = 0; i < br.nent; i++) if (str_eq(br.ent[i].name, name)) { br.sel = i; break; }
+      if (br.sel < br.top) br.top = br.sel;
+      if (br.sel >= br.top + ROWS) br.top = br.sel - ROWS + 1;
+    }
+  }
+  pl_fs_changed = 0;
+}
+
+static void pl_show_view(void);
+static void pl_toggle_view(void) {
+  if (br.user) {
+    pl_leave_view();
+    return;
+  }
+  const fs_entry_t *e = browser_selected(&br);
+  if (e && !e->dir && !br.playlist && playlist_is_m3u(e->name)) {
+    char full[FS_PATH_MAX + FS_NAME_MAX + 2];
+    if (browser_selected_path(&br, full, sizeof(full)) != 0 || str_len(full) >= FS_PATH_MAX - 8) {
+      status("path too long"); return;
+    }
+    if (!pl_open(full)) return;
+  } else if (!pl_load()) {
+    return;
+  }
+  pl_show_view();
+}
+
+// Show the open .m3u in the panel.
+static void pl_show_view(void) {
+  browser_user_open(&br, userpl_entries(), userpl_count(), userpl_file());
+  pl_title();
+  if (play_ctx == PLAY_CTX_USER && playing && pl_cur >= 0 && pl_cur < br.nent) br.sel = pl_cur;
+  if (br.sel < br.top) br.top = br.sel;
+  if (br.sel >= br.top + ROWS) br.top = br.sel - ROWS + 1;
+  pl_gen++;
+  status(userpl_count() ? "Del:remove Shift+Up/Dn:move S:save"
+                        : "empty: Ins/Q in the file list adds");
 }
 
 // F12: a soft reset of the core program: stop the engine, reset the list state and jump to the
 // reset vector. crt0 clears .bss, main -> player_run re-initializes the SPI/SD/GFX/audio/formats.
 static void core_reset(void) __attribute__((noreturn));
 static void core_reset(void) {
+  pl_save_now();
+  if (theme_due) resume_save_opts(opts_word());
   fmt_stop();
   browser_free(&br);
   browser_init(&br);
@@ -601,6 +906,9 @@ static void key(key_ev_t *e) {
       if (v < 0) v = 0;
       if (v > 64) v = 64;
       volume_setting = v;
+      vol_saved = 1;
+      theme_due = 1;
+      theme_t0 = R_US;
       fmt_set_volume(v);
       update_view();
       return;
@@ -609,7 +917,7 @@ static void key(key_ev_t *e) {
     return;
   }
   if (setup_open) {
-    int total = 2 + setup_nsf2 + setup_nrom;
+    int total = SETUP_FIXED + setup_nsf2 + setup_nrom;
     if (e->key == K_ESC) {
       setup_open = 0;
       draw_view();
@@ -637,8 +945,29 @@ static void key(key_ev_t *e) {
       } else if (setup_sel == 1) {
         set_hw_mixer_ui(!audio_hw_mixer_enabled());
         return;
+      } else if (setup_sel == 2) {
+        int on = !autoplay;
+        int was = autoplay;
+        autoplay = on;
+        if (resume_save_opts(opts_word()) == 0) {
+          if (on && playing && play_ctx == PLAY_CTX_USER) { resume_due = 1; resume_t0 = R_US; }
+          status(on ? "Autoplay: on (My Playlist resumes at start)" : "Autoplay: off");
+        } else { autoplay = was; status("Autoplay: can't save on SD2"); }
+        draw_view();
+        return;
+      } else if (setup_sel == 3) {
+        const ui_skin_t *sk = skin_current();
+        int n = sk->theme_count ? sk->theme_count() : 0;
+        if (n <= 0) return;
+        theme_cur = (theme_cur + (e->key == K_LEFT ? n - 1 : 1)) % n;
+        sk->theme_set(theme_cur);
+        theme_due = 1;
+        theme_t0 = R_US;
+        status(sk->theme_name(theme_cur));
+        draw_view();
+        return;
       } else if (e->key == K_ENTER || e->key == K_KPENTER) {
-        int idx = setup_sel - 2;
+        int idx = setup_sel - SETUP_FIXED;
         if (idx < setup_nsf2) {
           load_sf2_bank_ui(setup_sf2_list[idx]);
           return;
@@ -658,9 +987,46 @@ static void key(key_ev_t *e) {
     se.key = e->key;
     se.x = se.y = se.buttons = se.wheel = 0;
     if (skin_current()->event && skin_current()->event(&se)) {
+      if (skin_current()->vis_get) { vis_due = 1; vis_t0 = R_US; }
       update_view();
       return;
     }
+  }
+  /* My Playlist */
+  if (e->key == K_L || e->key == K_F3) {
+    if (e->repeat) return;
+    pl_toggle_view();
+    update_list_view();
+    return;
+  }
+  if (e->key == K_INS || e->key == K_Q) {
+    if (e->repeat) return;
+    pl_add_selected();
+    update_list_view();
+    return;
+  }
+  if (e->key == K_S && br.user) {
+    if (e->repeat) return;
+    if (userpl_dirty()) pl_save_now(); else status("no changes to save");
+    update_list_view();
+    return;
+  }
+  if (e->key == K_DEL || e->key == K_X) {
+    if (e->repeat) return;
+    if (!br.user) status("L: open My Playlist to edit it");
+    else if (e->shift) pl_clear();
+    else pl_remove_selected();
+    update_list_view();
+    return;
+  }
+  if (e->shift && br.user &&
+      (e->key == K_UP || e->key == K_DOWN || e->key == K_HOME || e->key == K_END)) {
+    if (e->key == K_UP) pl_move(-1);
+    else if (e->key == K_DOWN) pl_move(1);
+    else if (e->key == K_HOME) while (br.sel > 0) pl_move(-1);
+    else while (br.sel + 1 < br.nent) pl_move(1);
+    update_list_view();
+    return;
   }
   switch (e->key) {
     case K_UP: if (br.sel > 0) br.sel--; nav = 1; break;
@@ -682,6 +1048,9 @@ static void key(key_ev_t *e) {
       if (v < 0) v = 0;
       if (v > 64) v = 64;
       volume_setting = v;
+      vol_saved = 1;
+      theme_due = 1;
+      theme_t0 = R_US;
       fmt_set_volume(v);
       char b[20], *q = str_cpy(b, "volume ");
       u2s(q, (uint32_t) v, 0);
@@ -733,6 +1102,7 @@ static void key(key_ev_t *e) {
       if (playing) { fmt_stop(); playing = 0; playing_sd1 = 0; np_on = 0; status("stopped"); draw_view(); }
       return;
     case K_BKSP: {
+      if (br.user) { pl_leave_view(); update_list_view(); return; }
       int n = browser_up(&br, keep, playing ? idle_service : NULL);
       if (n < 0) status(n == -3 ? "SD2: too many files (RAM)" : "SD2: can't open the directory");
       else if (n > 0) update_list_view();
@@ -772,6 +1142,37 @@ static void detect_log_key(void) {
   log_enabled = seen;
 }
 
+// Autoplay at the start of the core: My Playlist from the track where it stopped, with the
+// visualization it had. Esc held at the start skips it (a track that hangs the core can't lock
+// you out), Esc during the load cancels it.
+static void autoplay_boot(void) {
+  resume_t rs = boot_rs;
+  if (!boot_have || !autoplay || esc_down()) return;
+  if (!pl_load() || userpl_count() == 0) return;
+  const fs_entry_t *pe = userpl_entries();
+  int n = userpl_count(), start = 0;
+  uint32_t idx = rs.idx, th = rs.track_hash, vis = rs.vis;
+  if (rs.pl_hash && rs.pl_hash == resume_hash(userpl_file())) {
+    /* the index, unless the list was edited since: then the track by its path */
+    if (idx < (uint32_t) n && resume_hash(pe[idx].path) == th) start = (int) idx;
+    else {
+      start = idx < (uint32_t) n ? (int) idx : n - 1;
+      for (int i = 0; i < n; i++) if (resume_hash(pe[i].path) == th) { start = i; break; }
+    }
+  }
+  pl_show_view();
+  play_ctx = PLAY_CTX_USER;
+  pl_cur = start - 1;
+  int r = next_track();
+  if (r > 0) {
+    if (vis && skin_current()->vis_set) skin_current()->vis_set(vis);
+  } else {
+    play_ctx = PLAY_CTX_DIR;
+    status(r < 0 ? "autoplay cancelled" : "autoplay: nothing to play");
+  }
+  draw_view();
+}
+
 void player_run(void) {
   spi_div(2);
   spi_cs(0xF);
@@ -781,6 +1182,14 @@ void player_run(void) {
   fs_mount();
   detect_log_key();
   list();
+  /* the stored state before the first paint: the color theme must not flash */
+  boot_have = !sd2_err && resume_get(&boot_rs);
+  if (boot_have) {
+    autoplay = (boot_rs.opts & RESUME_OPT_AUTOPLAY) != 0;
+    int t = (int) ((boot_rs.opts & RESUME_OPT_THEME_MASK) >> RESUME_OPT_THEME_SHIFT);
+    const ui_skin_t *sk = skin_current();
+    if (sk->theme_count && t < sk->theme_count()) { theme_cur = t; sk->theme_set(t); }
+  }
   draw_view();
   fmt_init();
   {
@@ -796,6 +1205,10 @@ void player_run(void) {
   uint32_t sw_all = R_SW;
   int raw = (int) (sw_all & 0xFF);
   if (raw < 16) { osd_raw = raw; volume_setting = osd_vol[raw]; }
+  if (boot_have && (boot_rs.opts & RESUME_OPT_VOL_SET)) {
+    int sv = (int) ((boot_rs.opts & RESUME_OPT_VOL_MASK) >> RESUME_OPT_VOL_SHIFT);
+    if (sv >= 0 && sv <= 64) { volume_setting = sv; vol_saved = 1; }
+  }
   int raw_m = (int) ((sw_all >> 8) & 0xFF);
   if (raw_m <= 1) { osd_midi_raw = raw_m; if (raw_m == 1) midi_fpga_set_synth_mode(1); }
   int raw_x = (int) ((sw_all >> 16) & 0xFF);
@@ -824,6 +1237,7 @@ void player_run(void) {
   update_view();          // the live 200 ms refresh must keep the list
   return;
 #endif
+  autoplay_boot();
   uint32_t list_t = 0;
   for (;;) {
     // F12 is a recovery key. Check the raw keyboard report too, so a short press is not lost
@@ -915,9 +1329,29 @@ void player_run(void) {
         playing_sd1 = 0;
         np_on = 0;
         status(nx < 0 ? "stopped" :
-               ended ? (play_ctx == PLAY_CTX_PLAYLIST ? "end of playlist" : "end of list") : "stopped");
+               ended ? (play_ctx != PLAY_CTX_DIR ? "end of playlist" : "end of list") : "stopped");
         draw_view();
       }
+    }
+    // My Playlist: write the .m3u once the keys have been quiet for 5 s (a failed save waits for
+    // the next edit or S)
+    if (userpl_dirty() && !pl_save_failed && (uint32_t) (R_US - pl_edit_t) >= 5000000u) {
+      pl_save_now();
+      update_list_view();
+    }
+    if (!autoplay_on()) resume_due = vis_due = 0;
+    if (resume_due && (uint32_t) (R_US - resume_t0) >= 5000000u) {
+      resume_due = 0;
+      if (playing && play_ctx == PLAY_CTX_USER && pl_cur >= 0 && pl_cur < userpl_count())
+        resume_save_pos(userpl_file(), (uint32_t) pl_cur, cur_path);
+    }
+    if (theme_due && (uint32_t) (R_US - theme_t0) >= 2000000u) {
+      theme_due = 0;
+      if (resume_save_opts(opts_word()) != 0) status("Theme: can't save on SD2");
+    }
+    if (vis_due && (uint32_t) (R_US - vis_t0) >= 3000000u) {
+      vis_due = 0;
+      resume_save_vis(skin_current()->vis_get());
     }
     key_ev_t e;
     if (key_next(&e)) key(&e);
