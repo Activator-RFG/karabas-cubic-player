@@ -67,6 +67,14 @@ static int pl_save_failed;
 static int autoplay;
 static int resume_due, vis_due;
 static uint32_t resume_t0, vis_t0;
+/* The color theme (F2), stored 2 s after the last change, whatever Autoplay is */
+static int theme_cur, theme_due;
+static uint32_t theme_t0;
+static resume_t boot_rs;       /* the stored state, read once at the start */
+static int boot_have;
+static uint32_t opts_word(void) {
+  return (autoplay ? RESUME_OPT_AUTOPLAY : 0) | ((uint32_t) theme_cur << RESUME_OPT_THEME_SHIFT);
+}
 static int autoplay_on(void) { return autoplay; }
 static int pl_fs_changed;     /* a save wrote SD2: the directory list is re-read on the way back */
 
@@ -84,7 +92,7 @@ static int osd_mixer_raw = -1;
 static int help_open = 0;
 static int setup_open = 0;
 static int setup_sel = 0;
-#define SETUP_FIXED 3   /* MIDI Synth, Tracker Mixer, Autoplay; then the .sf2 / .rom files */
+#define SETUP_FIXED 4   /* MIDI Synth, Tracker Mixer, Autoplay, Color theme; then .sf2 / .rom */
 #define SETUP_MAX_SF2 12
 #define SETUP_MAX_ROM 8
 static char setup_sf2_list[SETUP_MAX_SF2][96];
@@ -210,6 +218,7 @@ static void view_fill(int audio) {
   V.setup_nrom = setup_nrom;
   V.setup_nslots = SETUP_FIXED + setup_nsf2 + setup_nrom;
   V.autoplay = autoplay;
+  V.theme = theme_cur;
   V.setup_sf2_list = setup_sf2_list;
   V.setup_rom_list = setup_rom_list;
   V.hw_mixer_mode = audio_hw_mixer_enabled();
@@ -836,6 +845,7 @@ static void pl_show_view(void) {
 static void core_reset(void) __attribute__((noreturn));
 static void core_reset(void) {
   pl_save_now();
+  if (theme_due) resume_save_opts(opts_word());
   fmt_stop();
   browser_free(&br);
   browser_init(&br);
@@ -931,11 +941,23 @@ static void key(key_ev_t *e) {
         return;
       } else if (setup_sel == 2) {
         int on = !autoplay;
-        if (resume_save_opts(on ? RESUME_OPT_AUTOPLAY : 0) == 0) {
-          autoplay = on;
+        int was = autoplay;
+        autoplay = on;
+        if (resume_save_opts(opts_word()) == 0) {
           if (on && playing && play_ctx == PLAY_CTX_USER) { resume_due = 1; resume_t0 = R_US; }
           status(on ? "Autoplay: on (My Playlist resumes at start)" : "Autoplay: off");
-        } else status("Autoplay: can't save on SD2");
+        } else { autoplay = was; status("Autoplay: can't save on SD2"); }
+        draw_view();
+        return;
+      } else if (setup_sel == 3) {
+        const ui_skin_t *sk = skin_current();
+        int n = sk->theme_count ? sk->theme_count() : 0;
+        if (n <= 0) return;
+        theme_cur = (theme_cur + (e->key == K_LEFT ? n - 1 : 1)) % n;
+        sk->theme_set(theme_cur);
+        theme_due = 1;
+        theme_t0 = R_US;
+        status(sk->theme_name(theme_cur));
         draw_view();
         return;
       } else if (e->key == K_ENTER || e->key == K_KPENTER) {
@@ -1115,10 +1137,8 @@ static void detect_log_key(void) {
 // visualization it had. Esc held at the start skips it (a track that hangs the core can't lock
 // you out), Esc during the load cancels it.
 static void autoplay_boot(void) {
-  resume_t rs;
-  if (sd2_err || !resume_get(&rs)) return;
-  autoplay = (rs.opts & RESUME_OPT_AUTOPLAY) != 0;
-  if (!autoplay || esc_down()) return;
+  resume_t rs = boot_rs;
+  if (!boot_have || !autoplay || esc_down()) return;
   if (!pl_load() || userpl_count() == 0) return;
   const fs_entry_t *pe = userpl_entries();
   int n = userpl_count(), start = 0;
@@ -1153,6 +1173,14 @@ void player_run(void) {
   fs_mount();
   detect_log_key();
   list();
+  /* the stored state before the first paint: the color theme must not flash */
+  boot_have = !sd2_err && resume_get(&boot_rs);
+  if (boot_have) {
+    autoplay = (boot_rs.opts & RESUME_OPT_AUTOPLAY) != 0;
+    int t = (int) ((boot_rs.opts & RESUME_OPT_THEME_MASK) >> RESUME_OPT_THEME_SHIFT);
+    const ui_skin_t *sk = skin_current();
+    if (sk->theme_count && t < sk->theme_count()) { theme_cur = t; sk->theme_set(t); }
+  }
   draw_view();
   fmt_init();
   {
@@ -1303,6 +1331,10 @@ void player_run(void) {
       resume_due = 0;
       if (playing && play_ctx == PLAY_CTX_USER && pl_cur >= 0 && pl_cur < userpl_count())
         resume_save_pos(userpl_file(), (uint32_t) pl_cur, cur_path);
+    }
+    if (theme_due && (uint32_t) (R_US - theme_t0) >= 2000000u) {
+      theme_due = 0;
+      if (resume_save_opts(opts_word()) != 0) status("Theme: can't save on SD2");
     }
     if (vis_due && (uint32_t) (R_US - vis_t0) >= 3000000u) {
       vis_due = 0;

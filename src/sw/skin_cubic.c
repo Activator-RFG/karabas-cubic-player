@@ -255,14 +255,37 @@ static void set_pal_rgb6(int bank, int idx, int r6, int g6, int b6) {
   R_PAL(bank, idx) = 0xF0000000u | (r << 16) | (g << 8) | b;
 }
 
+/* ---- color themes: the 16 text colors (C_*) of the whole UI. Every screen paints by C_*
+ * index, so a theme is these 16 RGB values: slot 0 is the background, 1 the bars and the
+ * selector, 7 the text, 15 the strongest text. The monochrome ones keep the brightness order of
+ * the DOS colors. A light theme turns it around (a white background, dark text on light bars),
+ * and gets the analyzer gradients starting from white and darker note dots (entries 16+). ---- */
+#define THEME_COUNT 7
+static const char *const theme_names[THEME_COUNT] = {
+  "Classic DOS", "Midnight", "Solarized", "Amber CRT", "Green CRT", "Paper White", "Light Modern"
+};
+static const uint8_t theme_light[THEME_COUNT] = { 0, 0, 0, 0, 0, 0, 1 };
+static const uint32_t theme_rgb[THEME_COUNT][16] = {
+  { 0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
+    0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF },
+  { 0x0B0F1A, 0x1F3A5F, 0x2E8B57, 0x2A9D98, 0xB0413E, 0x8E4EA8, 0xB5832A, 0xB8C2CC,
+    0x56606B, 0x5C9CF5, 0x7AD67A, 0x6FE3E3, 0xF07178, 0xD79AF5, 0xFFD866, 0xF5F7FA },
+  { 0x002B36, 0x0F4C5C, 0x859900, 0x2AA198, 0xDC322F, 0xD33682, 0xB58900, 0x93A1A1,
+    0x586E75, 0x268BD2, 0xB3CC33, 0x5FD7D7, 0xFF6E67, 0x8F94E0, 0xE6C94C, 0xFDF6E3 },
+  { 0x000000, 0x3A2600, 0x7A5200, 0x8C5E00, 0x664400, 0x7A5200, 0x8C5E00, 0xB37800,
+    0x6E4A00, 0x9E6A00, 0xD99100, 0xD99100, 0xB37800, 0xC28200, 0xF2A200, 0xFFB000 },
+  { 0x000000, 0x0B3A16, 0x187A30, 0x1C8C38, 0x146628, 0x187A30, 0x1C8C38, 0x26B34A,
+    0x176128, 0x209E40, 0x2ED957, 0x2ED957, 0x26B34A, 0x2AC250, 0x33F260, 0x40FF6A },
+  { 0x101010, 0x34343A, 0x6E6E6E, 0x7E7E7E, 0x5C5C5C, 0x6E6E6E, 0x7E7E7E, 0xA8A8A8,
+    0x5A5A5A, 0x909090, 0xD0D0D0, 0xD0D0D0, 0xA8A8A8, 0xBCBCBC, 0xE8E8E8, 0xFFFFFF },
+  /* light, in the spirit of VS Code Light Modern: #3B3B3B text, #005FB8 accent */
+  { 0xFFFFFF, 0xBFD9F2, 0x388A34, 0x0F7C80, 0xA1260D, 0xAF00DB, 0x795E26, 0x3B3B3B,
+    0x767676, 0x005FB8, 0x2E7D32, 0x0E7490, 0xCD3131, 0x9C27B0, 0x9A6700, 0x1F1F1F },
+};
+static int theme = 0;
+
 static void cp_load_palette(int bank) {
-  static const uint32_t dos16[16] = {
-    0x000000, 0x0000AA, 0x00AA00, 0x00AAAA,
-    0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
-    0x555555, 0x5555FF, 0x55FF55, 0x55FFFF,
-    0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
-  };
-  for (int i = 0; i < 16; i++) R_PAL(bank, i) = 0xF0000000u | dos16[i];
+  for (int i = 0; i < 16; i++) R_PAL(bank, i) = 0xF0000000u | theme_rgb[theme][i];
 
   // OCP Fire palette (cpigraph.c plStripePal1 = 0)
   for (int i = 0; i < 16; i++) set_pal_rgb6(bank, PAL_FIRE_BASE + i, 0, 0, i * 2);
@@ -278,6 +301,17 @@ static void cp_load_palette(int bank) {
   for (int i = 0; i < 60; i++) set_pal_rgb6(bank, PAL_GRAY_BASE + i, i, i, i);
   for (int i = 60; i < 64; i++) set_pal_rgb6(bank, PAL_GRAY_BASE + i, 63, 0, 0);
 
+  if (theme_light[theme]) {
+    /* the quiet end of every gradient is the background: white fading into the ramp's blue
+     * (Fire, Cyan), and the gray ramp runs from white to black */
+    for (int i = 0; i < 16; i++) {
+      int w = 63 - 63 * i / 16, bl = 63 - 32 * i / 16;
+      set_pal_rgb6(bank, PAL_FIRE_BASE + i, w, w, bl);
+      set_pal_rgb6(bank, PAL_CYAN_BASE + i, w, w, bl);
+    }
+    for (int i = 0; i < 60; i++) set_pal_rgb6(bank, PAL_GRAY_BASE + i, 63 - i, 63 - i, 63 - i);
+  }
+
   static const uint32_t dot_rgb[16] = {
     0x55FFFF, 0x55FF55, 0xFFFF55, 0xFF5555,
     0xFF55FF, 0x5588FF, 0x00FFAA, 0xFFAA44,
@@ -286,8 +320,14 @@ static void cp_load_palette(int bank) {
   };
   for (int i = 0; i < 16; i++) {
     uint32_t c = dot_rgb[i];
-    R_PAL(bank, PAL_DOT_BASE + i * 2)     = 0xF0000000u | c;
-    R_PAL(bank, PAL_DOT_BASE + i * 2 + 1) = 0xF0000000u | ((c >> 1) & 0x7F7F7Fu);
+    if (theme_light[theme]) {
+      /* on white: the dot ~55 % as bright, its dim shade a pastel */
+      R_PAL(bank, PAL_DOT_BASE + i * 2)     = 0xF0000000u | (((c >> 1) & 0x7F7F7Fu) + ((c >> 4) & 0x0F0F0Fu));
+      R_PAL(bank, PAL_DOT_BASE + i * 2 + 1) = 0xF0000000u | (((c >> 1) & 0x7F7F7Fu) | 0x808080u);
+    } else {
+      R_PAL(bank, PAL_DOT_BASE + i * 2)     = 0xF0000000u | c;
+      R_PAL(bank, PAL_DOT_BASE + i * 2 + 1) = 0xF0000000u | ((c >> 1) & 0x7F7F7Fu);
+    }
   }
   pal_loaded[bank] = 1;
 }
@@ -2066,6 +2106,21 @@ static void draw_setup(const player_view_t *v, int full) {
                              : "< Off                                  >",
           s2 ? C_WHT : (v->autoplay ? C_LGRN : C_LGRAY), bg2);
   cp_puts(74, y, "[Left/Right/Enter]", C_DGRAY, bg2);
+  y++;
+
+  // Item 3: Color theme (the 16 UI colors; switches at once)
+  int s3 = (v->setup_sel == 3);
+  uint8_t bg3 = s3 ? C_BLU : C_BLK;
+  cp_fill_cells(2, y, 96, ' ', C_WHT, bg3);
+  cp_puts(3, y, "Color Theme       :", s3 ? C_YEL : C_LCYN, bg3);
+  {
+    char tb[48], *q = str_cpy(tb, "< ");
+    q = str_cpy(q, theme_names[theme]);
+    while (q < tb + 39) *q++ = ' ';
+    str_cpy(q, ">");
+    cp_puts(24, y, tb, s3 ? C_WHT : C_LGRN, bg3);
+  }
+  cp_puts(74, y, "[Left/Right/Enter]", C_DGRAY, bg3);
   y += 2;
 
   // Status block: Active SF2 bank + OPL4 ROM
@@ -2107,7 +2162,7 @@ static void draw_setup(const player_view_t *v, int full) {
     y++;
   } else {
     for (int i = 0; i < v->setup_nsf2 && y < FOOT_ROW - 12; i++) {
-      int sel = (v->setup_sel == 3 + i);
+      int sel = (v->setup_sel == 4 + i);
       int act = (v->sf2_path && str_eq(v->sf2_path, v->setup_sf2_list[i]));
       uint8_t bg = sel ? C_BLU : C_BLK;
       cp_fill_cells(2, y, 96, ' ', C_WHT, bg);
@@ -2127,7 +2182,7 @@ static void draw_setup(const player_view_t *v, int full) {
     y++;
   } else {
     for (int i = 0; i < v->setup_nrom && y < FOOT_ROW - 3; i++) {
-      int sel = (v->setup_sel == 3 + v->setup_nsf2 + i);
+      int sel = (v->setup_sel == 4 + v->setup_nsf2 + i);
       int act = (v->opl4_rom_path && str_eq(v->opl4_rom_path, v->setup_rom_list[i]));
       uint8_t bg = sel ? C_BLU : C_BLK;
       cp_fill_cells(2, y, 96, ' ', C_WHT, bg);
@@ -2456,6 +2511,15 @@ static int cubic_init(void) {
 
 static int cubic_list_rows(void) { return FILE_LIST_ROWS; }
 
+static int cubic_theme_count(void) { return THEME_COUNT; }
+static const char *cubic_theme_name(int t) { return t >= 0 && t < THEME_COUNT ? theme_names[t] : ""; }
+static void cubic_theme_set(int t) {
+  if (t < 0 || t >= THEME_COUNT || t == theme) return;
+  theme = t;
+  /* both screen banks at once: the shown one changes color now, without a redraw */
+  for (int b = 0; b < 2; b++) cp_load_palette(b);
+}
+
 /* The visualization (mode and its toggles), packed for the resume record:
  * bits 0-3 mode, 4 chan_short, 5-6 dots_style, 7 graph_mode, 8 scope_mode, 9 phase_mode,
  * 10-11 graph_pal, 31 set (0 = nothing stored). */
@@ -2491,5 +2555,8 @@ const ui_skin_t skin_cubic = {
   NULL,
   cubic_list_rows,
   cubic_vis_get,
-  cubic_vis_set
+  cubic_vis_set,
+  cubic_theme_count,
+  cubic_theme_name,
+  cubic_theme_set
 };

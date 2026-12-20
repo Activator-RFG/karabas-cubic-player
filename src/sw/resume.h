@@ -7,6 +7,8 @@
 #include <stdint.h>
 
 #define RESUME_OPT_AUTOPLAY 1u
+#define RESUME_OPT_THEME_SHIFT 4                       // bits 4-7: the color theme
+#define RESUME_OPT_THEME_MASK  (15u << RESUME_OPT_THEME_SHIFT)
 
 typedef struct {
   uint32_t pl_hash, idx, track_hash;   // the position (pl_hash 0: none)
