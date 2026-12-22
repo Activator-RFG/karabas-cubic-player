@@ -52,6 +52,7 @@ static AYChipStruct ayemu[2];
 static int vol = 64;
 static uint32_t tick_left, ticks, next_us;
 static int32_t last_l, last_r, peak_l, peak_r;
+static int32_t dc_l, dc_r;
 static uint8_t vu[FMT_CHANNELS];
 static uint32_t pt3_size;
 static char title[64], err[48];
@@ -235,7 +236,16 @@ void pt3_service(void) {
     for (int i = 0; i < n; i++) {
       if ((R_AY_TAP_STAT & 1) == 0) { n = i; break; }
       uint32_t v = R_AY_TAP;
-      int16_t l = (int16_t) (v >> 16), r = (int16_t) v;
+      int32_t raw_l = (int16_t) (v >> 16), raw_r = (int16_t) v;
+      // 1-pole DC blocker (~7.5 Hz at 48 kHz): removes unipolar YM2149 DC offset
+      // for symmetrical DAC headroom, clean scope trigger, and accurate bass FFT.
+      dc_l += raw_l - (dc_l >> 10);
+      dc_r += raw_r - (dc_r >> 10);
+      int32_t cl = raw_l - (dc_l >> 10);
+      int32_t cr = raw_r - (dc_r >> 10);
+      if (cl > 32767) cl = 32767; else if (cl < -32768) cl = -32768;
+      if (cr > 32767) cr = 32767; else if (cr < -32768) cr = -32768;
+      int16_t l = (int16_t) cl, r = (int16_t) cr;
       int32_t al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
       if (al > peak_l) peak_l = al;
       if (ar > peak_r) peak_r = ar;
@@ -287,6 +297,7 @@ void pt3_service(void) {
 static int start_engine(int fmt, const play_src_t *src, uint32_t size, play_progress_t progress) {
   active = 0; ended = 0; paused = 0; tick_left = 0; ticks = 0; pt3_size = size;
   last_l = last_r = peak_l = peak_r = 0;
+  dc_l = dc_r = 0;
   memset(vu, 0, sizeof(vu));
   err[0] = 0;
 #ifdef AY_HW
@@ -332,6 +343,11 @@ static int start_engine(int fmt, const play_src_t *src, uint32_t size, play_prog
   // The sound comes from the RTL YM2149 pair; the CPU only streams registers.
   ay_hw_reset();
   for (volatile int i = 0; i < 2000; i++) ;
+  for (int i = 0; i < 600 && (R_AY_TAP_STAT & 1); i++) (void) R_AY_TAP;
+  // Pre-fill DAC FIFO with ~21 ms cushion so real-time R_AY_TAP transfer never underruns during redraws.
+  if (audio_free() >= 1536) {
+    for (int i = 0; i < 1024; i++) audio_write(0, 0);
+  }
   ay_engine_tick();
   ticks = 1;
   for (int c = 0; c < nchips; c++) ay_hw_sync(c, 1);
@@ -351,6 +367,7 @@ static int start_engine(int fmt, const play_src_t *src, uint32_t size, play_prog
 static int start_kind(int kind, const play_src_t *src, uint32_t size, play_progress_t progress) {
   active = 0; ended = 0; paused = 0; tick_left = 0; ticks = 0; pt3_size = size;
   last_l = last_r = peak_l = peak_r = 0;
+  dc_l = dc_r = 0;
   memset(vu, 0, sizeof(vu));
   err[0] = 0;
   if (!src || size < 80) { set_error("AY: too short"); return -1; }
@@ -434,6 +451,7 @@ int ay_start_pair(int fmt0, const uint8_t *d0, uint32_t sz0,
                   uint32_t file_size, const char *title_ovr) {
   active = 0; ended = 0; paused = 0; tick_left = 0; ticks = 0; pt3_size = file_size;
   last_l = last_r = peak_l = peak_r = 0;
+  dc_l = dc_r = 0;
   memset(vu, 0, sizeof(vu));
   err[0] = 0;
 #ifdef AY_HW
@@ -452,6 +470,10 @@ int ay_start_pair(int fmt0, const uint8_t *d0, uint32_t sz0,
 #ifdef AY_HW
   ay_hw_reset();
   for (volatile int i = 0; i < 2000; i++) ;
+  for (int i = 0; i < 600 && (R_AY_TAP_STAT & 1); i++) (void) R_AY_TAP;
+  if (audio_free() >= 1536) {
+    for (int i = 0; i < 1024; i++) audio_write(0, 0);
+  }
   ay_engine_tick();
   ticks = 1;
   for (int c = 0; c < nchips; c++) ay_hw_sync(c, 1);

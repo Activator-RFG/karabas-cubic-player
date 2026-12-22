@@ -702,6 +702,20 @@ static uint8_t ocp_spec_row_color(int y, int hmax) {
   }
 }
 
+static void ocp_draw_bar_span(int x, int bar_w, int y0, int y1, int hmax, int origin, int dir) {
+  int yh1 = (hmax + 2) / 3;
+  int yh2 = (hmax * 2 + 1) / 3;
+  int bounds[4] = { 0, yh1, yh2, hmax + 1 };
+  for (int seg = 0; seg < 3; seg++) {
+    int b0 = y0 > bounds[seg] ? y0 : bounds[seg];
+    int b1 = y1 < bounds[seg + 1] ? y1 : bounds[seg + 1];
+    if (b0 >= b1) continue;
+    uint8_t col = ocp_spec_row_color(b0, hmax);
+    int top = (dir < 0) ? (origin - b1) : (origin + b0);
+    px_fill(x, top, bar_w, b1 - b0, col);
+  }
+}
+
 static void ocp_draw_fft_stereo(int x0, int y0, int h_total, int nbars, int step_x, int bar_w, int stereo_mirror, int full) {
   if (nbars > 128) nbars = 128;
   if (full) {
@@ -711,12 +725,14 @@ static void ocp_draw_fft_stereo(int x0, int y0, int h_total, int nbars, int step
       int mid = y0 + h_total / 2;
       px_fill(x0, mid, nbars * step_x, 1, C_DGRAY);
     }
+    if (cur_idle) cur_idle();
   }
 
   if (stereo_mirror) {
     int mid = y0 + h_total / 2;
     int half_h = h_total / 2 - 2;
     for (int i = 0; i < nbars; i++) {
+      if (cur_idle && (i & 7) == 7) cur_idle();
       int bin = 1 + (i * 95) / (nbars > 1 ? nbars - 1 : 1);
       int hl = (fft_l[bin] * half_h) / 255;
       int hr = (fft_r[bin] * half_h) / 255;
@@ -726,16 +742,14 @@ static void ocp_draw_fft_stereo(int x0, int y0, int h_total, int nbars, int step
 
       // Exact OCP swtext_drawbar: smooth solid vertical bars with 1px black column separator!
       if (hl > pl) {
-        for (int y = pl; y < hl; y++)
-          px_fill(x, mid - 1 - y, bar_w, 1, ocp_spec_row_color(y, half_h));
+        ocp_draw_bar_span(x, bar_w, pl, hl, half_h, mid, -1);
       } else if (hl < pl) {
         px_fill(x, mid - pl, bar_w, pl - hl, C_BLK);
       }
       prev_bar_l[i] = (int16_t)hl;
 
       if (hr > pr) {
-        for (int y = pr; y < hr; y++)
-          px_fill(x, mid + 1 + y, bar_w, 1, ocp_spec_row_color(y, half_h));
+        ocp_draw_bar_span(x, bar_w, pr, hr, half_h, mid + 1, +1);
       } else if (hr < pr) {
         px_fill(x, mid + 1 + hr, bar_w, pr - hr, C_BLK);
       }
@@ -745,14 +759,14 @@ static void ocp_draw_fft_stereo(int x0, int y0, int h_total, int nbars, int step
     int base_y = y0 + h_total - 1;
     int max_h = h_total - 2;
     for (int i = 0; i < nbars; i++) {
+      if (cur_idle && (i & 7) == 7) cur_idle();
       int bin = 1 + (i * 95) / (nbars > 1 ? nbars - 1 : 1);
       int val = ((int)fft_l[bin] + (int)fft_r[bin]) >> 1;
       int h = (val * max_h) / 255;
       int ph = prev_bar_m[i];
       int x = x0 + i * step_x;
       if (h > ph) {
-        for (int y = ph; y < h; y++)
-          px_fill(x, base_y - y, bar_w, 1, ocp_spec_row_color(y, max_h));
+        ocp_draw_bar_span(x, bar_w, ph, h, max_h, base_y + 1, -1);
       } else if (h < ph) {
         px_fill(x, base_y - ph + 1, bar_w, ph - h, C_BLK);
       }
@@ -840,6 +854,7 @@ static void ingest_telemetry(const player_view_t *v) {
   if (v->now && v->playing && !v->paused) {
     uint16_t wr = an_wr;
     run_fft256(an_buf_l, wr, fft_l);
+    if (cur_idle) cur_idle();
     run_fft256(an_buf_r, wr, fft_r);
   } else {
     for (int k = 0; k < FFT_BINS; k++) {
@@ -1338,6 +1353,7 @@ static void draw_channels(const player_view_t *v, int full) {
       cp_fill_cells(72, spec_r - 1, 28, 0xC4, C_BLU, C_BLK);
     }
     for (int c = 0; c < shown; c++) {
+      if (cur_idle && (c & 3) == 3) cur_idle();
       int r = 6 + c;
       ch_info_t *ci = &ch_st[c];
       uint8_t act = ci->vu > 6;
@@ -1370,6 +1386,7 @@ static void draw_channels(const player_view_t *v, int full) {
       cp_fill_cells(56, 23, 44, 0xC4, C_BLU, C_BLK);
     }
     for (int c = 0; c < nch; c++) {
+      if (cur_idle && (c & 3) == 3) cur_idle();
       int col0 = (c < 16) ? 1 : 51;
       int r = 6 + (c & 15);
       ch_info_t *ci = &ch_st[c];

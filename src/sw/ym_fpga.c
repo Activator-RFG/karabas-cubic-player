@@ -43,6 +43,7 @@ static uint8_t Y_regs[16];
 static uint8_t Y_prev_note[3];
 static uint32_t Y_scope_ph[3];
 static int32_t Y_last_l = 0, Y_last_r = 0, Y_peak_l = 0, Y_peak_r = 0;
+static int32_t Y_dc_l = 0, Y_dc_r = 0;
 static uint8_t Y_vu[3];
 
 static void ym_set_err(const char *s) {
@@ -339,12 +340,17 @@ int ym_fpga_start(const play_src_t *src, uint32_t size, play_progress_t progress
   memset(Y_prev_note, 0, sizeof(Y_prev_note));
   memset(Y_scope_ph, 0, sizeof(Y_scope_ph));
   Y_last_l = Y_last_r = Y_peak_l = Y_peak_r = 0;
+  Y_dc_l = Y_dc_r = 0;
 
   info_begin();
   ym_hw_ctl(0, 0);
   ym_hw_reset();
   // Drain stale AY tap samples
   for (int i = 0; i < 1024 && (R_AY_TAP_STAT & 1); i++) (void)R_AY_TAP;
+  // Pre-fill DAC FIFO with ~21 ms cushion so real-time R_AY_TAP transfer never underruns during redraws.
+  if (audio_free() >= 1536) {
+    for (int i = 0; i < 1024; i++) audio_write(0, 0);
+  }
 
   ym_apply_frame(0);
   Y_frame = 1;
@@ -383,8 +389,12 @@ void ym_fpga_service(void) {
     for (int i = 0; i < n; i++) {
       if ((R_AY_TAP_STAT & 1) == 0) break;
       uint32_t v = R_AY_TAP;
-      int32_t l = (int16_t)(v >> 16);
-      int32_t r = (int16_t)(v & 0xFFFFu);
+      int32_t raw_l = (int16_t)(v >> 16);
+      int32_t raw_r = (int16_t)(v & 0xFFFFu);
+      Y_dc_l += raw_l - (Y_dc_l >> 10);
+      Y_dc_r += raw_r - (Y_dc_r >> 10);
+      int32_t l = raw_l - (Y_dc_l >> 10);
+      int32_t r = raw_r - (Y_dc_r >> 10);
       l = (l * Y_vol) >> 6;
       r = (r * Y_vol) >> 6;
       if (l > 32767) l = 32767; else if (l < -32768) l = -32768;
