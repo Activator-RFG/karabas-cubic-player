@@ -60,9 +60,10 @@ typedef struct {
   int fb;                       // the shown frame buffer
   void (*idle)(void);           // feed the audio while a long list is being painted
 
-  // Built-in Help & Sound Banks Setup overlays (F1/H, F2)
+  // Built-in Help, Sound Banks Setup & Online Wi-Fi overlays (F1/H, F2, F4)
   int help_open;
   int setup_open;
+  int net_open;
   int setup_sel;                // 0=MIDI Synth, 1=Tracker Mixer, 2=Autoplay, 3=Color theme, 4..N=scanned SF2/ROM entries
   int autoplay;                 // 1: My Playlist resumes at the start of the core
   int theme;                    // the color theme (ui_skin_t theme_*)

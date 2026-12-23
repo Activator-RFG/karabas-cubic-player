@@ -141,6 +141,7 @@ module menu_soc #(
 	output reg [7:0] esp_tx_data = 8'd0,
 	output reg esp_tx_wr = 1'b0,
 	output reg esp_own = 1'b0,
+	output reg [11:0] esp_div = 12'd651,
 
 	// RPC (kg_mcu2 RPC_*)
 	output reg [10:0] rpc_a = 11'd0,
@@ -1049,6 +1050,8 @@ endfunction
 always @(posedge clk) begin
 	if (cpu_reset) begin
 		ay_tap_rd <= 9'd0;
+		esp_own <= 1'b0;
+		esp_div <= 12'd651;
 		sid_tap_rd <= 9'd0;
 		sid_active <= 1'b0;
 		sid_gain <= 8'd192;
@@ -1176,7 +1179,10 @@ always @(posedge clk) begin
 				8'h00: begin dbg_uart <= d_dat_o[7:0]; dbg_uart_wr <= 1'b1; end
 				8'ha0: begin midi_data <= d_dat_o[7:0]; midi_wr <= 1'b1; end
 				8'ha4: begin esp_tx_data <= d_dat_o[7:0]; esp_tx_wr <= 1'b1; end
-				8'ha8: esp_own <= d_dat_o[0];
+				8'ha8: begin
+					esp_own <= d_dat_o[0];
+					if (d_dat_o[15:4] != 12'd0) esp_div <= d_dat_o[15:4];
+				end
 				8'h04: fb_sel <= d_dat_o[0];
 				8'h10: show <= d_dat_o[0];
 				8'h18: grad_top <= d_dat_o[23:0];
@@ -1267,7 +1273,7 @@ always @(posedge clk) begin
 				8'h9c: io_dat <= { 23'd0, snd_playing[1], 8'd0 };
 				8'ha0: io_dat <= { 31'd0, midi_full };
 				8'ha4: begin io_dat <= { 23'd0, esp_rx_valid, esp_rx_data }; esp_rx_ack <= esp_rx_valid; end
-				8'ha8: io_dat <= { 31'd0, esp_own };
+				8'ha8: io_dat <= { 16'd0, esp_div, 3'd0, esp_own };
 				8'h50: io_dat <= { 23'd0, spi_busy, spi_rx };
 				8'h54: io_dat <= { 28'd0, spi_cs };
 				8'h58: io_dat <= { 16'd0, spi_div };

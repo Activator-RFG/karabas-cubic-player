@@ -14,3 +14,4 @@ static int play_cop(const play_src_t *src, uint32_t size, play_progress_t progre
 static const char *err_cop(void) { return cop_fpga_error(); }
 
 const fmt_module_t fmt_cop = { "cop", "cop", detect_cop, play_cop, err_cop };
+const fmt_module_t fmt_etc = { "cop", "etc", detect_cop, play_cop, err_cop };

@@ -16,6 +16,7 @@
 #include "analysis.h"
 #include "fpga.h"
 #include "vga_font.h"
+#include "esp_net.h"
 
 #define COLS 100
 #define ROWS_SCR 50
@@ -626,6 +627,7 @@ static void ocp_draw_bidir_px(int slot, int cx_px, int row, int half, int lv, in
   int nr = (rv * half + 95) / 190;
   if (nl > half) nl = half;
   if (nr > half) nr = half;
+  if (!full && (prev_bidir_l[slot] < 0 || prev_bidir_r[slot] < 0)) full = 1;
   if (!full && prev_bidir_l[slot] == nl && prev_bidir_r[slot] == nr) return;
 
   int y = row * VGA_FH + 3;
@@ -966,7 +968,7 @@ static void ingest_telemetry(const player_view_t *v) {
 // ---- Header (rows 0..4) & Footer (row 49) ----
 
 static void draw_header(const player_view_t *v, int full) {
-  cp_puts(0, 0, "  Cubic Player 1.2.1 (Karabas Edition)     ", C_WHT, C_BLU);
+  cp_puts(0, 0, "  Cubic Player 1.3 (Karabas Edition)       ", C_WHT, C_BLU);
   if (v->hw_mixer_kind == 2)      cp_putn(43, 0, "[HW]", 7, C_LGRN, C_BLU);
   else if (v->hw_mixer_kind == 1) cp_putn(43, 0, "[SW]", 7, C_LCYN, C_BLU);
   else                            cp_putn(43, 0, v->hw_mixer_mode ? " HW " : " SW ", 7, C_LGRAY, C_BLU);
@@ -1223,7 +1225,7 @@ static void tick_sel_marquee(const player_view_t *v) {
 }
 
 static void draw_files_side_static(void) {
-  cp_puts(67, 6, "CUBIC PLAYER 1.2.1 KEYS", C_LBLU, C_BLK);
+  cp_puts(67, 6, "CUBIC PLAYER 1.3 KEYS  ", C_LBLU, C_BLK);
   cp_fill_cells(66, 7, 33, 0xC4, C_BLU, C_BLK);
   static const char *help[] = {
     " f  file selector",
@@ -2328,13 +2330,101 @@ static void draw_help(const player_view_t *v, int full) {
 
   // Bottom bar inside help area
   cp_fill_cells(2, FOOT_ROW - 2, 96, 0xC4, C_BLU, C_BLK);
-  cp_puts(4, FOOT_ROW - 1, "Cubic Player 1.2.1 (Karabas Edition)", C_LCYN, C_BLK);
+  cp_puts(4, FOOT_ROW - 1, "Cubic Player 1.3 (Karabas Edition)  ", C_LCYN, C_BLK);
   cp_puts(42, FOOT_ROW - 1, "Press F1, H, Enter, or Esc to close Help", C_YEL, C_BLK);
+}
+
+static void draw_net_test(const player_view_t *v, int full) {
+  (void)v;
+  net_browser_view_t *nb = esp_net_view();
+  if (nb->mode == NET_SRC_DIAG) {
+    if (full) {
+      clear_area();
+      cp_puts(2, AREA_ROW, " ESP8266 WI-FI DIAGNOSTICS (F4) ", C_WHT, C_BLU);
+      cp_fill_cells(34, AREA_ROW, 64, 0xC4, C_BLU, C_BLK);
+      cp_fill_cells(2, FOOT_ROW - 2, 96, 0xC4, C_BLU, C_BLK);
+      cp_puts(4, FOOT_ROW - 1, "R: Re-run   Backspace: Online Menu   Esc / F4: Close", C_YEL, C_BLK);
+    }
+    const net_test_view_t *nt = esp_net_test_view();
+    int max_rows = (FOOT_ROW - 2) - (AREA_ROW + 2);
+    if (max_rows > NET_LOG_MAX) max_rows = NET_LOG_MAX;
+    for (int i = 0; i < max_rows; i++) {
+      int r = AREA_ROW + 2 + i;
+      if (i < nt->nlines) {
+        uint8_t fg = C_LGRAY;
+        switch (nt->colors[i]) {
+          case NET_COL_OK:   fg = C_LGRN; break;
+          case NET_COL_WARN: fg = C_YEL;  break;
+          case NET_COL_ERR:  fg = C_LRED; break;
+          case NET_COL_HEAD: fg = C_LCYN; break;
+          default:           fg = C_LGRAY; break;
+        }
+        cp_putn(2, r, nt->lines[i], 96, fg, C_BLK);
+      } else {
+        cp_putn(2, r, "", 96, C_LGRAY, C_BLK);
+      }
+    }
+    return;
+  }
+
+  if (full) {
+    clear_area();
+    cp_fill_cells(2, FOOT_ROW - 2, 96, 0xC4, C_BLU, C_BLK);
+    cp_puts(3, FOOT_ROW - 1, "Enter:Open/Play  Bksp:Back  [/]:Page  /:Search  S:Save SD2  Esc/F4:Close", C_YEL, C_BLK);
+  }
+
+  // Header bar with current online location
+  cp_puts(2, AREA_ROW, " F4 ONLINE ", C_WHT, C_BLU);
+  cp_putn(14, AREA_ROW, nb->title, 84, C_LCYN, C_BLK);
+  cp_fill_cells(2, AREA_ROW + 1, 96, 0xC4, C_BLU, C_BLK);
+
+  // Optional search bar on row AREA_ROW + 2
+  int list_r0 = AREA_ROW + 2;
+  int vis = 36;
+  if (nb->search_active) {
+    const char *slbl = (nb->mode == NET_SRC_ZXART)   ? " Search ZXArt.ee:   " :
+                       (nb->mode == NET_SRC_MODLAND) ? " Jump in Modland:   " :
+                                                       " Search ModArchive: ";
+    cp_puts(2, list_r0, slbl, C_YEL, C_BLU);
+    cp_putn(22, list_r0, nb->search_buf, 54, C_WHT, C_BLU);
+    cp_putc(22 + nb->search_len, list_r0, '_', C_LGRN, C_BLU);
+    cp_puts(76, list_r0, " [Enter / Esc]       ", C_LCYN, C_BLU);
+    list_r0++;
+    vis--;
+  }
+
+  for (int i = 0; i < vis; i++) {
+    if (cur_idle && (i & 7) == 7) cur_idle();
+    int r = list_r0 + i;
+    int idx = nb->top + i;
+    if (idx < nb->nitems && nb->items) {
+      const net_item_t *it = &nb->items[idx];
+      int sel = (idx == nb->sel);
+      uint8_t bg = sel ? C_BLU : C_BLK;
+      uint8_t fg = sel ? C_WHT : (it->is_dir ? C_LCYN : C_LGRAY);
+      cp_puts(2, r, sel ? " > " : "   ", sel ? C_YEL : C_DGRAY, bg);
+      cp_putn(5, r, it->name, 78, fg, bg);
+      // Right-align info (size / duration / <DIR>) in cols 83..97 (15 chars)
+      int ilen = str_len(it->info);
+      int pad = 14 - ilen;
+      if (pad < 0) pad = 0;
+      char ibuf[16];
+      for (int k = 0; k < pad; k++) ibuf[k] = ' ';
+      str_ncpy(ibuf + pad, it->info, 16 - pad);
+      cp_putn(83, r, ibuf, 15, it->is_dir ? (sel ? C_YEL : C_LBLU) : (sel ? C_LGRN : C_GRN), bg);
+    } else {
+      cp_putn(2, r, "", 96, C_LGRAY, C_BLK);
+    }
+  }
+
+  // Live status & download progress row
+  cp_putn(2, FOOT_ROW - 3, nb->status, 96, nb->busy ? C_YEL : C_LGRN, C_BLK);
 }
 
 static void render_mode(const player_view_t *v, int full) {
   if (v->help_open) { draw_help(v, full); return; }
   if (v->setup_open) { draw_setup(v, full); return; }
+  if (v->net_open) { draw_net_test(v, full); return; }
   switch (cur_mode) {
     case MODE_FILES:    draw_files_full(v); break;
     case MODE_CHANNELS: draw_channels(v, full); break;
@@ -2421,6 +2511,8 @@ static void cubic_update(const player_view_t *v) {
     draw_help(v, 0);
   } else if (v->setup_open) {
     draw_setup(v, 0);
+  } else if (v->net_open) {
+    draw_net_test(v, 0);
   } else if (cur_mode == MODE_FILES) {
     sync_play_mark(v);
     tick_sel_marquee(v);

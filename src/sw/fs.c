@@ -215,7 +215,7 @@ static void remount(void) {
 int fs_save_file(const char *path, const void *data, uint32_t len, fs_idle_t idle) {
   static FILINFO fi;
   static FIL f;
-  static uint8_t cmp[512];
+  static uint8_t cmp[2048];
   char p[FS_PATH_MAX + 3], tmp[FS_PATH_MAX + 8], bak[FS_PATH_MAX + 8];
   if ((int) strlen(path) + 8 > FS_PATH_MAX) return FS_SAVE_PATH;
   if (disk_guard_fault()) return FS_SAVE_LOCKED;
@@ -242,12 +242,13 @@ int fs_save_file(const char *path, const void *data, uint32_t len, fs_idle_t idl
   const uint8_t *d = (const uint8_t *) data;
   if (f_open(&f, tmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) { rc = FS_SAVE_WRITE; goto out; }
   for (uint32_t off = 0; off < len; ) {
-    UINT n = (len - off > 2048u) ? 2048u : (UINT) (len - off), bw = 0;
+    UINT n = (len - off > 512u) ? 512u : (UINT) (len - off), bw = 0;
     if (f_write(&f, d + off, n, &bw) != FR_OK || bw != n) { f_close(&f); rc = FS_SAVE_WRITE; goto drop_tmp; }
     off += n;
     if (idle) idle();
   }
   if (f_close(&f) != FR_OK) { rc = FS_SAVE_WRITE; goto drop_tmp; }
+  if (idle) idle();
   f_chmod(tmp, AM_HID, AM_HID);
 
   // read the new file back from the card and compare it with what was meant
@@ -259,6 +260,7 @@ int fs_save_file(const char *path, const void *data, uint32_t len, fs_idle_t idl
       f_close(&f); rc = FS_SAVE_VERIFY; goto drop_tmp;
     }
     off += n;
+    if (idle) idle();
   }
   f_close(&f);
 

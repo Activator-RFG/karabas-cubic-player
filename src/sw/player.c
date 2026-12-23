@@ -19,6 +19,7 @@
 #include "plog.h"
 #include "src.h"
 #include "resume.h"
+#include "esp_net.h"
 #include "fur_fpga.h"
 #include "audio.h"
 #include "player_info.h"
@@ -52,7 +53,8 @@ const char *player_cur_path(void) { return loading_path[0] ? loading_path : cur_
 /* Set when the selector was moved onto the entry that is playing: Enter then
    restarts it instead of skipping to the next file (see the Enter case). */
 static int restart_armed;
-enum { PLAY_CTX_DIR = 0, PLAY_CTX_PLAYLIST = 1, PLAY_CTX_USER = 2 };
+enum { PLAY_CTX_DIR = 0, PLAY_CTX_PLAYLIST = 1, PLAY_CTX_USER = 2, PLAY_CTX_ONLINE = 3 };
+static int net_play_idx = -1;
 static int play_ctx;
 /* My Playlist (userpl.c, an .m3u on SD2): the entry that plays in PLAY_CTX_USER, the time of the
    last edit (the .m3u is saved 5 s later, or at once when the list view is left / S), the first
@@ -94,6 +96,7 @@ static int osd_midi_raw = -1;
 static int osd_mixer_raw = -1;
 static int help_open = 0;
 static int setup_open = 0;
+static int net_open = 0;
 static int setup_sel = 0;
 #define SETUP_FIXED 4   /* MIDI Synth, Tracker Mixer, Autoplay, Color theme; then .sf2 / .rom */
 #define SETUP_MAX_SF2 12
@@ -216,6 +219,7 @@ static void view_fill(int audio) {
   V.idle = playing ? idle_service : NULL;
   V.help_open = help_open;
   V.setup_open = setup_open;
+  V.net_open = net_open;
   V.setup_sel = setup_sel;
   V.setup_nsf2 = setup_nsf2;
   V.setup_nrom = setup_nrom;
@@ -506,6 +510,99 @@ static int play_file(const char *full, const char *name, uint32_t size) {
   return rc == 0;
 }
 
+static int play_memory(const char *name, const uint8_t *buf, uint32_t size) {
+  if (!buf || size < 16) { status("online: empty file"); update_view(); return 0; }
+  const fmt_module_t *m = fmt_by_ext(name);
+  if (!m) m = fmt_by_head(buf, size < 4096u ? size : 4096u);
+  if (!m) { status("online: unsupported format"); update_view(); return 0; }
+  fmt_stop();
+  playing = 0;
+  playing_sd1 = 0;
+  np_begin(m, name);
+  uint32_t t0 = R_US;
+  while (!(R_SDRAM & 1) && (uint32_t)(R_US - t0) < 200000u) {}
+  memcpy((void *)(uintptr_t)SDRAM_BASE, buf, size);
+  play_src_t src = { NULL, (const uint8_t *)(uintptr_t)SDRAM_BASE };
+  int rc = m->play(&src, size, NULL);
+  if (rc == 0) {
+    cur_path[0] = 0;
+    play_ctx = PLAY_CTX_ONLINE;
+    playing = 1;
+    fmt_pause(0);
+    fmt_set_volume(volume_setting);
+    if (mp3_active() || flac_fpga_active() || ogg_fpga_active() || wav_fpga_active()
+        || cop_fpga_active() || tfm_fpga_active() || fur_fpga_active() || vgm_fpga_active()
+        || ay_emul_active() || con_active()
+        || fpga_tracker_mixer_kind() == 1) {
+      for (int p = 0; p < 32 && audio_free() >= 1800; p++) fmt_service();
+    }
+    audio_reset_stats();
+    mix_t0 = R_US; mix_w0 = audio_written(); mix_msg[0] = 0;
+    playing_status(m, 0, name);
+  } else {
+    np_on = 0;
+    status(m->error ? m->error() : fmt_error());
+  }
+  update_view();
+  return rc == 0;
+}
+
+static void net_redraw(void);
+static int net_abort_poll(void);
+
+static void net_idle_service(void) {
+  if (playing) fmt_service();
+  if (np_on && (uint32_t)(R_US - np_us) >= 50000u) {
+    np_us = R_US;
+    uint32_t c, t;
+    int r = fmt_position(&c, &t);
+    if (r) { np_cur = c; np_total = t; np_pos_sec = (r == 2); }
+    update_view();
+  }
+}
+
+static void net_save_last(void) {
+  uint32_t sz = 0;
+  const char *fn = 0;
+  const uint8_t *buf = esp_net_last_buf(&sz, &fn);
+  net_browser_view_t *nb = esp_net_view();
+  if (!buf || !sz || !fn || !fn[0]) {
+    str_ncpy(nb->status, "Nothing downloaded yet to save", sizeof(nb->status));
+    update_view();
+    return;
+  }
+  // Sanitize filename for FAT32
+  char clean[68];
+  int j = 0;
+  for (int i = 0; fn[i] && j < 63; i++) {
+    char c = fn[i];
+    if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
+    clean[j++] = c;
+  }
+  clean[j] = 0;
+  char dst[96];
+  char *p = dst;
+  if (fs_dir_exists("/DOWNLOADS")) p = str_cpy(p, "/DOWNLOADS/");
+  else p = str_cpy(p, "/");
+  str_cpy(p, clean);
+
+  str_ncpy(nb->status, "Saving to SD2...", sizeof(nb->status));
+  update_view();
+  int rc = fs_save_file(dst, buf, sz, net_idle_service);
+  if (rc == FS_SAVE_OK) {
+    char okm[96];
+    char *q = str_cpy(okm, "Saved to SD2: ");
+    str_ncpy(q, dst, (int)(sizeof(okm) - (size_t)(q - okm)));
+    str_ncpy(nb->status, okm, sizeof(nb->status));
+  } else {
+    char erm[96];
+    char *q = str_cpy(erm, "SD2 save failed: ");
+    str_ncpy(q, fs_save_error(rc), (int)(sizeof(erm) - (size_t)(q - erm)));
+    str_ncpy(nb->status, erm, sizeof(nb->status));
+  }
+  update_view();
+}
+
 static int play_selected(void) {
   const fs_entry_t *e = browser_selected(&br);
   if (!e) return 0;
@@ -585,6 +682,30 @@ static void set_hw_mixer_ui(int new_hw) {
 // Esc interrupts the search and the end of the list stops it. It does not wrap.
 static int next_track(void) {
   if (playing_sd1) return 0;
+  if (play_ctx == PLAY_CTX_ONLINE) {
+    net_browser_view_t *nb = esp_net_view();
+    if (!nb || !nb->items || nb->nitems <= 0) return 0;
+    // ModArchive Random item in root menu: keep playing random modules!
+    if (nb->mode == NET_SRC_ROOT && net_play_idx >= 0 && net_play_idx < nb->nitems && !nb->items[net_play_idx].is_dir) {
+      const uint8_t *buf = 0; uint32_t sz = 0; const char *fn = 0;
+      int rc = esp_net_activate(net_play_idx, &buf, &sz, &fn, net_redraw, net_idle_service, net_abort_poll);
+      if (rc == 1 && buf && sz > 0 && play_memory(fn, buf, sz)) return 1;
+      return -1;
+    }
+    for (int i = net_play_idx + 1; i < nb->nitems; i++) {
+      if (nb->items[i].is_dir) continue;
+      if (esc_down()) return -1;
+      net_play_idx = i;
+      nb->sel = i;
+      if (nb->sel < nb->top) nb->top = nb->sel;
+      if (nb->sel >= nb->top + 36) nb->top = nb->sel - 36 + 1;
+      const uint8_t *buf = 0; uint32_t sz = 0; const char *fn = 0;
+      int rc = esp_net_activate(i, &buf, &sz, &fn, net_redraw, net_idle_service, net_abort_poll);
+      if (rc == 1 && buf && sz > 0 && play_memory(fn, buf, sz)) return 1;
+      if (esc_down()) return -1;
+    }
+    return 0;
+  }
   if (play_ctx == PLAY_CTX_USER) {
     /* My Playlist plays on whatever the panel shows: the entries are not the browser's */
     const fs_entry_t *pe = userpl_entries();
@@ -847,6 +968,7 @@ static void pl_show_view(void) {
 // reset vector. crt0 clears .bss, main -> player_run re-initializes the SPI/SD/GFX/audio/formats.
 static void core_reset(void) __attribute__((noreturn));
 static void core_reset(void) {
+  esp_net_release();
   pl_save_now();
   if (theme_due) resume_save_opts(opts_word());
   fmt_stop();
@@ -861,6 +983,18 @@ static void core_reset(void) {
   for (;;) ;
 }
 
+static void net_redraw(void) {
+  update_view();
+}
+
+static int net_abort_poll(void) {
+  key_ev_t ke;
+  while (key_next(&ke)) {
+    if (ke.key == K_ESC || ke.key == K_F4) return 1;
+  }
+  return 0;
+}
+
 static void key(key_ev_t *e) {
   int nav = 0;
   if (e->key == K_F1 || e->key == K_H) {
@@ -868,6 +1002,7 @@ static void key(key_ev_t *e) {
     help_open = !help_open;
     if (help_open) {
       setup_open = 0;
+      net_open = 0;
       status("F1/H: Help - Controls & Supported Formats");
     } else {
       if (playing) refresh_playing_status(); else status("ready");
@@ -880,12 +1015,185 @@ static void key(key_ev_t *e) {
     setup_open = !setup_open;
     if (setup_open) {
       help_open = 0;
+      net_open = 0;
       setup_scan_banks();
       status("F2: Sound Banks & Synth Setup");
     } else {
       if (playing) refresh_playing_status(); else status("ready");
     }
     draw_view();
+    return;
+  }
+  if (e->key == K_F4) {
+    if (e->repeat) return;
+    net_open = !net_open;
+    if (net_open) {
+      help_open = 0;
+      setup_open = 0;
+      net_browser_view_t *nb = esp_net_view();
+      if (!nb->items || nb->nitems == 0) esp_net_init_root();
+      status("F4: Online Module Archives (ModArchive / Modland / ZXArt)");
+      draw_view();
+    } else {
+      esp_net_release();
+      if (playing) refresh_playing_status(); else status("ready");
+      draw_view();
+    }
+    return;
+  }
+  if (net_open) {
+    net_browser_view_t *nb = esp_net_view();
+    if (nb->search_active) {
+      if (e->key == K_ESC) {
+        nb->search_active = 0;
+        str_ncpy(nb->status, "Search cancelled", sizeof(nb->status));
+        update_view();
+        return;
+      }
+      if (e->key == K_ENTER || e->key == K_KPENTER) {
+        nb->search_active = 0;
+        if (nb->search_len > 0) {
+          esp_net_search(nb->search_buf, net_redraw, net_idle_service, net_abort_poll);
+        }
+        draw_view();
+        return;
+      }
+      if (e->key == K_BKSP) {
+        if (nb->search_len > 0) nb->search_buf[--nb->search_len] = 0;
+        update_view();
+        return;
+      }
+      if (e->ch >= 0x20 && e->ch < 0x7F && nb->search_len < (int)sizeof(nb->search_buf) - 1) {
+        nb->search_buf[nb->search_len++] = e->ch;
+        nb->search_buf[nb->search_len] = 0;
+        update_view();
+      }
+      return;
+    }
+
+    if (e->key == K_ESC) {
+      net_open = 0;
+      esp_net_release();
+      if (playing) refresh_playing_status(); else status("ready");
+      draw_view();
+      return;
+    }
+    if (e->key == K_BKSP) {
+      if (nb->mode != NET_SRC_ROOT) {
+        esp_net_back(net_redraw, net_idle_service, net_abort_poll);
+        draw_view();
+      } else {
+        net_open = 0;
+        esp_net_release();
+        if (playing) refresh_playing_status(); else status("ready");
+        draw_view();
+      }
+      return;
+    }
+    if (nb->mode == NET_SRC_DIAG) {
+      if (e->key == K_R && !e->repeat) {
+        esp_net_run_test(net_redraw, playing ? idle_service : NULL, net_abort_poll);
+        update_view();
+      }
+      return;
+    }
+    if (e->ch == '/') {
+      nb->search_active = 1;
+      nb->search_buf[0] = 0;
+      nb->search_len = 0;
+      const char *prompt = (nb->mode == NET_SRC_ZXART)   ? "Search ZXArt.ee (Enter to search, Esc to cancel)" :
+                           (nb->mode == NET_SRC_MODLAND) ? "Jump to name in this Modland folder (Enter / Esc)" :
+                                                           "Search ModArchive (Enter to search, Esc to cancel)";
+      str_ncpy(nb->status, prompt, sizeof(nb->status));
+      update_view();
+      return;
+    }
+    if (e->key == K_S && !e->repeat) {
+      net_save_last();
+      return;
+    }
+    if ((e->key == K_LBRACKET || e->key == K_RBRACKET) && !e->repeat) {
+      esp_net_page(e->key == K_RBRACKET ? +1 : -1, net_redraw, net_idle_service, net_abort_poll);
+      draw_view();
+      return;
+    }
+    int vis = 36;
+    if (e->key == K_UP && nb->nitems > 0) {
+      if (nb->sel > 0) nb->sel--;
+      if (nb->sel < nb->top) nb->top = nb->sel;
+      update_view();
+      return;
+    }
+    if (e->key == K_DOWN && nb->nitems > 0) {
+      if (nb->sel + 1 < nb->nitems) nb->sel++;
+      if (nb->sel >= nb->top + vis) nb->top = nb->sel - vis + 1;
+      update_view();
+      return;
+    }
+    if (e->key == K_PGUP && nb->nitems > 0) {
+      nb->sel -= vis; if (nb->sel < 0) nb->sel = 0;
+      if (nb->sel < nb->top) nb->top = nb->sel;
+      update_view();
+      return;
+    }
+    if (e->key == K_PGDN && nb->nitems > 0) {
+      nb->sel += vis; if (nb->sel >= nb->nitems) nb->sel = nb->nitems - 1;
+      if (nb->sel >= nb->top + vis) nb->top = nb->sel - vis + 1;
+      update_view();
+      return;
+    }
+    if (e->key == K_HOME && nb->nitems > 0) {
+      nb->sel = 0; nb->top = 0;
+      update_view();
+      return;
+    }
+    if (e->key == K_END && nb->nitems > 0) {
+      nb->sel = nb->nitems - 1;
+      if (nb->sel >= nb->top + vis) nb->top = nb->sel - vis + 1;
+      update_view();
+      return;
+    }
+    if ((e->key == K_ENTER || e->key == K_KPENTER) && !e->repeat && nb->nitems > 0) {
+      const uint8_t *buf = 0;
+      uint32_t sz = 0;
+      const char *fn = 0;
+      int rc = esp_net_activate(nb->sel, &buf, &sz, &fn, net_redraw, net_idle_service, net_abort_poll);
+      if (rc == 1 && buf && sz > 0) {
+        net_play_idx = nb->sel;
+        play_memory(fn, buf, sz);
+      }
+      draw_view();
+      return;
+    }
+    if (e->key == K_SPACE) {
+      int p = fmt_pause(-1);
+      status(p ? "paused" : "playing");
+      update_view();
+      return;
+    }
+    if (e->key == K_MINUS || e->key == K_EQUAL) {
+      int v = volume_setting + (e->key == K_EQUAL ? 4 : -4);
+      if (v < 0) v = 0;
+      if (v > 64) v = 64;
+      volume_setting = v;
+      vol_saved = 1;
+      theme_due = 1;
+      theme_t0 = R_US;
+      fmt_set_volume(v);
+      update_view();
+      return;
+    }
+    if (e->key == K_F12) core_reset();
+    // Allow jumping straight from F4 Online Browser to any OCP visualizer / file browser (F/C/T/I/N/G/O/P/W)
+    if (e->key == K_F || e->key == K_C || e->key == K_T || e->key == K_I ||
+        e->key == K_N || e->key == K_G || e->key == K_O || e->key == K_P || e->key == K_W) {
+      net_open = 0;
+      if (playing) refresh_playing_status(); else status("ready");
+      skin_event_t se = { SKIN_EV_KEY, e->key, 0, 0, 0, 0 };
+      if (skin_current()->event) skin_current()->event(&se);
+      draw_view();
+      return;
+    }
     return;
   }
   if (help_open) {
@@ -914,6 +1222,15 @@ static void key(key_ev_t *e) {
       return;
     }
     if (e->key == K_F12) core_reset();
+    if (e->key == K_F || e->key == K_C || e->key == K_T || e->key == K_I ||
+        e->key == K_N || e->key == K_G || e->key == K_O || e->key == K_P || e->key == K_W) {
+      help_open = 0;
+      if (playing) refresh_playing_status(); else status("ready");
+      skin_event_t se = { SKIN_EV_KEY, e->key, 0, 0, 0, 0 };
+      if (skin_current()->event) skin_current()->event(&se);
+      draw_view();
+      return;
+    }
     return;
   }
   if (setup_open) {
@@ -1313,7 +1630,7 @@ void player_run(void) {
       int r = fmt_position(&c, &t);
       if (r) { np_cur = c; np_total = t; np_pos_sec = (r == 2); }
       update_view();
-    } else if (!np_on && !setup_open && !help_open && br.nent && (uint32_t) (R_US - list_t) >= 50000u) {
+    } else if (!np_on && !setup_open && !help_open && !net_open && br.nent && (uint32_t) (R_US - list_t) >= 50000u) {
       // Keep the long selected name moving while the player is idle.
       list_t = R_US;
       update_list_view();

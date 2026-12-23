@@ -368,9 +368,11 @@ kg_midi_tx #(.CLK_HZ(75000000)) midi_thru(
 );
 
 //--------- ESP8266 UART -------
-esp8266 #(.CLKS_PER_BIT(651)) esp8266(    // 75 MHz / 115200
+wire [11:0] esp_div;
+esp8266 #(.CLKS_PER_BIT(651)) esp8266(    // 75 MHz / 115200 default; runtime via R_ESP_OWN[15:4]
 	.CLK					(clk_cpu),
 	.RESET				(reset_cpu),
+	.CLKS_PER_BIT_IN	(esp_div),
 
 	.ESP_UART_RX_DATA	(esp_uart_rx_data),
 	.ESP_UART_RX_WR	(esp_uart_rx_wr),
@@ -413,7 +415,7 @@ menu_soc #(.HW_MIXER(1)) soc (
     .aud_l(aud_l), .aud_r(aud_r), .aud_t(aud_t),
     .midi_data(cpu_midi_data), .midi_wr(cpu_midi_wr), .midi_full(cpu_midi_full),
     .esp_rx_data(esp_uart_rx_data), .esp_rx_valid(esp_uart_rx_wr && esp_own), .esp_rx_ack(cpu_esp_ack),
-    .esp_tx_data(cpu_esp_data), .esp_tx_wr(cpu_esp_wr), .esp_own(esp_own),
+    .esp_tx_data(cpu_esp_data), .esp_tx_wr(cpu_esp_wr), .esp_own(esp_own), .esp_div(esp_div),
     .rpc_a(rpc_a), .rpc_we(rpc_we), .rpc_wd(rpc_wd), .rpc_rd(rpc_rd),
     .spi_sck(spi_sck), .spi_mosi(spi_mosi), .spi_miso(spi_miso), .spi_cs_n(spi_cs_n),
     .dbg_uart(), .dbg_uart_wr(), .cpu_run(),

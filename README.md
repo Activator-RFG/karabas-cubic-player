@@ -1,4 +1,4 @@
-# Cubic Player 1.2 (Karabas Edition)
+# Cubic Player 1.3 (Karabas Edition)
 
 **English** | **[Русский](#русский)**
 
@@ -6,7 +6,20 @@
 
 ## English
 
-Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Mini (rev A–F)**, and **Karabas Mini G / G2** (Spartan-6 `xc6slx25`) featuring a classic **Open Cubic Player** inspired interface (800×600, 100×50 text/graphics mode), live 256-point stereo FFT analyzers, full FAT32 Long File Name (LFN) + Cyrillic UTF-8 support, subsong navigation, and **130 supported music formats**.
+Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Mini (rev A–F)**, and **Karabas Mini G / G2** (Spartan-6 `xc6slx25`) featuring a classic **Open Cubic Player** inspired interface (800×600, 100×50 text/graphics mode), live 256-point stereo FFT analyzers, **Wi-Fi Online Module Archives (`F4`)**, full FAT32 Long File Name (LFN) + Cyrillic UTF-8 support, subsong navigation, and **131 supported music formats**.
+
+### What's New in v1.3
+
+- **Online Module Archives over ESP8266 Wi-Fi (`F4`):** browse, search, stream directly into SDRAM (full HW FPGA mixer support), and save (`S`) tracks to SD2 (`/DOWNLOADS/` or `/`) with zero external proxy:
+  - **ModArchive:** Top Rated, Top Downloads, **Browse All Modules A–Z** (paginated), **Random Module** (auto-chains random tracks), and paginated Search (`/`).
+  - **Modland:** Protracker, Fasttracker 2, Impulse Tracker, Screamtracker 3, AHX/HivelyTracker, and All Formats (`/pub/modules/`), up to 1024 entries per folder with exact file sizes, instant `/` jump, and 5-slot SDRAM LRU directory cache.
+  - **ZXArt.ee:** Top by format (`PT3`, `VT2`, `TS`, `TFC`, `TFE`, `MTC`, `COP`, `AY`), full pagination (`[` / `]`), duration & rating column, and context-aware `/` search.
+  - **Built-in ESP8266 Diagnostics:** live AT / baud / firmware / Wi-Fi / IP / HTTP test.
+  - **Seamless playback & UI:** dedicated online playback context (auto-advances through the current online list without touching local playlists), direct switching to visualizers (`F/C/T/I/N/G/O/P/W`), live master meter & smooth audio during downloads and SD2 saves.
+- **High-Speed 1.5 Mbps + CTS ESP8266 UART in FPGA (all 3 boards — Go, Mini, Mini G):**
+  - Added programmable 12-bit UART baud divider (`R_ESP_OWN[15:4]`) and connected `esp8266` UART on **Karabas Go**, **Karabas Mini**, and **Karabas Mini G** (all built with 0 timing errors).
+  - Automatic baud auto-detection (`1500000` / `921600` / `115200` baud) with hardware CTS flow control and automatic restore to `115200` on exit / `F12`.
+- **New format:** native **`.etc`** (E-Tracker Compiled, SAA1099) support (**131 formats total**).
 
 ### What's New in v1.2
 
@@ -55,7 +68,7 @@ Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Min
   - **Color themes** (`F2` → *Color Theme*, `←`/`→`): Classic DOS, Midnight, Solarized, Amber CRT, Green CRT, Paper White, Light Modern (a light theme in the spirit of VS Code). The theme recolors the whole interface at once and is restored at the next start (kept in `/CUBICPL.POS` on SD2, see above); the analyzer palettes stay on `A`
   - **Safe SD2 writes** (the only thing the player ever writes to SD2 is an `.m3u`): FAT12/16/32 only (exFAT stays read-only); the file is written to a hidden `.tmp`, read back and compared, then swapped in by rename (the old version is kept as `.bak` until then and is read if a save was interrupted); writes are allowed only into the FAT / directory / data sectors of the volume (never the MBR, boot sector or FSInfo), each block goes with the card's CRC check on at ≤6.25 MHz, is status-checked and read back; the first failed write turns SD2 writes off until reset; read-only `.m3u` files are never overwritten
 
-### Supported Formats (130 extensions + playlists & sound banks)
+### Supported Formats (131 extensions + playlists & sound banks)
 
 | Category | Formats | Engine |
 |---|---|---|
@@ -63,7 +76,7 @@ Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Min
 | **AY / YM / TurboSound / NextDAW (23)** | `PT3`, `PT2`, `PT1`, `VT2`, `TXT`, `STC`, `ST1`, `ST3`, `ASC`, `PSC`, `SQT`, `STP`, `FTC`, `GTR`, `VTX`, `PSG`, `YM` (incl. LHA YM5/YM6), `FYM`, `AYC`, `AY` (Z80 + Beeper/AY), `TS`, `MTC`, `DAW` (ZX Spectrum Next 9-ch 3×AY) | Dual hardware **YM2149** in FPGA + Z80/Beeper & 3×AY NextDAW synth |
 | **ZX Digital DAC (7)** | `CHI`, `DMM`, `DST`, `PDT`, `SQD`, `STR`, `ET1` | 3/4-channel ZX Spectrum sample tracker engine |
 | **TurboSound FM (5)** | `TFC`, `TFD`, `TFM`, `TF0`, `TFE` | Dual YM2203 (OPN FM + SSG) synthesizer |
-| **SAA1099 (1)** | `COP` (E-Tracker), plus SAA1099 in `VGM`/`VGZ` | High-accuracy stereo SAA1099 synthesizer |
+| **SAA1099 (2)** | `COP`, `ETC` (E-Tracker), plus SAA1099 in `VGM`/`VGZ` | High-accuracy stereo SAA1099 synthesizer |
 | **Furnace / DefleMask (2)** | `FUR`, `DMF` | Multi-chip tracker (AY/TS, HW OPL/OPL3, OPN/YM2612, SAA1099, SN76489, GB, NES, SCC, PCE) |
 | **VGM / S98 Logs (3)** | `VGM`, `VGZ`, `S98` | HW OPL2/OPL3, OPL4 (`yrw801.rom`), YM2612, OPN/OPNA/OPM, AY, SAA1099, SN76489, SCC, GB, NES, HuC6280, OPLL |
 | **Amiga Synth (10)** | `AHX`, `HVL` (HivelyTracker), `FC`, `FC13`, `FC14`, `SMOD` (Future Composer), `BP`, `BP3` (SoundMon V2/V3), `TFMX`, `MDAT` (4/7-ch TFMX) | Dedicated Amiga Paula 4/7-ch synth engines |
@@ -91,6 +104,7 @@ Hardware-accelerated multi-format music player for **Karabas Go**, **Karabas Min
 | `F1` / `H` | Toggle Help screen |
 | `F2` | Sound Banks, MIDI Synth & Tracker Mixer Setup |
 | `L` / `F3` | Open / close the playlist editor (on an `.m3u`: edit that file) |
+| `F4` | Open / close Online Module Archives over ESP8266 Wi-Fi (`/` search, `[`/`]` pages, `S` save to SD2) |
 | `Ins` / `Q` | Add the selected track / directory / `.m3u` to the edited playlist |
 | `Del` / `X` | Remove the selected entry (in the editor) |
 | `Shift+↑` / `Shift+↓`, `Shift+Home` / `Shift+End` | Move the entry up / down, to the top / end (in the editor) |
@@ -129,7 +143,20 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
 
 **[English](#english)** | **Русский**
 
-Аппаратно-ускоренный мультиформатный музыкальный плеер для **Karabas Go**, **Karabas Mini (rev A–F)** и **Karabas Mini G / G2** (Spartan-6 `xc6slx25`) с классическим интерфейсом в стиле **Open Cubic Player** (800×600, 100×50 символов), живыми 256-точечными стерео FFT-анализаторами, поддержкой длинных имён файлов (LFN + кириллица UTF-8), переключением субтреков и **130 музыкальных форматов**.
+Аппаратно-ускоренный мультиформатный музыкальный плеер для **Karabas Go**, **Karabas Mini (rev A–F)** и **Karabas Mini G / G2** (Spartan-6 `xc6slx25`) с классическим интерфейсом в стиле **Open Cubic Player** (800×600, 100×50 символов), живыми 256-точечными стерео FFT-анализаторами, **онлайн-архивами модулей по Wi-Fi (`F4`)**, поддержкой длинных имён файлов (LFN + кириллица UTF-8), переключением субтреков и **131 музыкального формата**.
+
+### Что нового в v1.3
+
+- **Онлайн-архивы модулей по Wi-Fi через ESP8266 (`F4`):** просмотр, поиск, потоковая загрузка в SDRAM (с полной поддержкой аппаратного микшера FPGA) и сохранение (`S`) треков на SD2 (`/DOWNLOADS/` или `/`) напрямую без прокси:
+  - **ModArchive:** Top Rated, Top Downloads, **полный каталог A–Z** (постранично), **Random Module** (автопереход по случайным трекам) и постраничный поиск (`/`).
+  - **Modland:** Protracker, Fasttracker 2, Impulse Tracker, Screamtracker 3, AHX/HivelyTracker и все форматы (`/pub/modules/`), до 1024 записей в папке с точными размерами файлов, быстрым переходом по `/` и 5-слотовым LRU-кэшем каталогов в SDRAM.
+  - **ZXArt.ee:** топы по форматам (`PT3`, `VT2`, `TS`, `TFC`, `TFE`, `MTC`, `COP`, `AY`), постраничная навигация (`[` / `]`), колонка длительности и рейтинга, контекстный поиск по `/`.
+  - **Встроенная диагностика ESP8266:** тест AT / скорости / прошивки / Wi-Fi / IP / HTTP.
+  - **Удобство и плавный звук:** отдельный контекст воспроизведения для онлайн-списков (автопереход идёт по текущему онлайн-списку, не трогая локальные плейлисты), прямой переход в анализаторы (`F/C/T/I/N/G/O/P/W`), живой мастер-индикатор и ровный звук без заиканий во время скачивания и сохранения на SD2.
+- **Высокоскоростной UART ESP8266 1.5 Мбит/с + CTS в FPGA (все 3 платы — Go, Mini, Mini G):**
+  - Добавлен программируемый 12-битный делитель UART (`R_ESP_OWN[15:4]`) и подключён контроллер `esp8266` на **Karabas Go**, **Karabas Mini** и **Karabas Mini G** (все три прошивки собраны с 0 ошибок тайминга).
+  - Автоопределение скорости (`1500000` / `921600` / `115200` бод) с аппаратным управлением потоком CTS и автоматическим возвратом на `115200` при выходе / `F12`.
+- **Новый формат:** добавлена нативная поддержка **`.etc`** (E-Tracker Compiled, SAA1099) — всего **131 формат**.
 
 ### Что нового в v1.2
 
@@ -178,7 +205,7 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
   - **Цветовые темы** (`F2` → *Color Theme*, `←`/`→`): Classic DOS, Midnight, Solarized, Amber CRT, Green CRT, Paper White, Light Modern (светлая, в духе VS Code). Тема перекрашивает весь интерфейс сразу и восстанавливается при следующем запуске (хранится в `/CUBICPL.POS` на SD2, см. выше); палитры анализатора по-прежнему на `A`
   - **Безопасная запись на SD2** (плеер пишет на SD2 только `.m3u`): только FAT12/16/32 (exFAT — только чтение); файл пишется во скрытый `.tmp`, перечитывается и сравнивается, затем подменяет старый переименованием (старая версия до этого хранится как `.bak` и читается, если сохранение прервалось); запись разрешена только в сектора FAT / каталогов / данных тома (MBR, загрузочный сектор и FSInfo недоступны), каждый блок пишется с включённой проверкой CRC в карте на ≤6.25 МГц, проверяется статус и читается обратно; первая же ошибка записи отключает запись на SD2 до сброса; `.m3u` с атрибутом «только чтение» не перезаписываются
 
-### Поддерживаемые форматы (130 расширений + плейлисты и банки)
+### Поддерживаемые форматы (131 расширение + плейлисты и банки)
 
 | Категория | Форматы | Движок |
 |---|---|---|
@@ -186,7 +213,7 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
 | **AY / YM / TurboSound / NextDAW (23)** | `PT3`, `PT2`, `PT1`, `VT2`, `TXT`, `STC`, `ST1`, `ST3`, `ASC`, `PSC`, `SQT`, `STP`, `FTC`, `GTR`, `VTX`, `PSG`, `YM` (вкл. LHA YM5/YM6), `FYM`, `AYC`, `AY` (Z80 + Beeper/AY), `TS`, `MTC`, `DAW` (ZX Spectrum Next 9-кан. 3×AY) | Двойной аппаратный **YM2149** в FPGA + Z80/Beeper и 3×AY NextDAW синтезатор |
 | **ZX Digital DAC (7)** | `CHI`, `DMM`, `DST`, `PDT`, `SQD`, `STR`, `ET1` | 3/4-канальные сэмпловые трекеры ZX Spectrum |
 | **TurboSound FM (5)** | `TFC`, `TFD`, `TFM`, `TF0`, `TFE` | Двойной синтезатор YM2203 (OPN FM + SSG) |
-| **SAA1099 (1)** | `COP` (E-Tracker), а также SAA1099 в `VGM`/`VGZ` | Точный стерео-синтезатор SAA1099 |
+| **SAA1099 (2)** | `COP`, `ETC` (E-Tracker), а также SAA1099 в `VGM`/`VGZ` | Точный стерео-синтезатор SAA1099 |
 | **Furnace / DefleMask (2)** | `FUR`, `DMF` | Мультичиповые трекеры (AY/TS, HW OPL/OPL3, OPN/YM2612, SAA1099, SN76489, GB, NES, SCC, PCE) |
 | **VGM / S98 логи (3)** | `VGM`, `VGZ`, `S98` | Аппаратный OPL2/OPL3, OPL4 (`yrw801.rom`), YM2612, OPN/OPNA/OPM, AY, SAA1099, SN76489, SCC, GB, NES, HuC6280, OPLL |
 | **Amiga Synth (10)** | `AHX`, `HVL` (HivelyTracker), `FC`, `FC13`, `FC14`, `SMOD` (Future Composer), `BP`, `BP3` (SoundMon V2/V3), `TFMX`, `MDAT` (4/7-кан. TFMX) | Нативные синтезаторы Amiga Paula 4/7 каналов |
@@ -214,6 +241,7 @@ Verilog RTL sources live in `src/rtl/` (`src/karabas_go.*`, `src/karabas_mini.*`
 | `F1` / `H` | Открыть / закрыть окно справки (Help) |
 | `F2` | Настройка банков `.sf2` / `yrw801.rom`, MIDI-синтезатора и микшера |
 | `L` / `F3` | Открыть / закрыть редактор плейлиста (на `.m3u` — править этот файл) |
+| `F4` | Онлайн-архивы модулей по Wi-Fi ESP8266 (`/` поиск, `[`/`]` страницы, `S` сохранить на SD2) |
 | `Ins` / `Q` | Добавить выбранный трек / папку / `.m3u` в редактируемый плейлист |
 | `Del` / `X` | Удалить выбранную запись (в редакторе) |
 | `Shift+↑` / `Shift+↓`, `Shift+Home` / `Shift+End` | Переместить запись вверх / вниз, в начало / конец (в редакторе) |

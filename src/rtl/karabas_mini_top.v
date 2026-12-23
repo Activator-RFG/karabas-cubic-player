@@ -404,12 +404,23 @@ kg_midi_tx #(.CLK_HZ(75000000)) midi_thru(
 	.clk(clk_cpu), .data(midi_data), .wr(midi_wr), .overflow(), .tx(MIDI_TX)
 );
 
-//--------- ESP8266 UART (unused in Cubic Player; ENABLE_PORTS=0) -------
-assign esp_uart_rx_data = 8'd0;
-assign esp_uart_rx_wr   = 1'b0;
-assign UART_RX          = 1'bz;
-assign UART_TX          = 1'bz;
-assign UART_CTS         = 1'bz;
+//--------- ESP8266 UART -------
+wire [11:0] esp_div;
+esp8266 #(.CLKS_PER_BIT(651)) esp8266(    // 75 MHz / 115200 default; runtime via R_ESP_OWN[15:4]
+	.CLK					(clk_cpu),
+	.RESET				(reset_cpu),
+	.CLKS_PER_BIT_IN	(esp_div),
+
+	.ESP_UART_RX_DATA	(esp_uart_rx_data),
+	.ESP_UART_RX_WR	(esp_uart_rx_wr),
+	.ESP_UART_RX_ACK	(esp_uart_rx_ack),
+	.ESP_UART_TX_DATA	(esp_uart_tx_data),
+	.ESP_UART_TX_WR	(esp_uart_tx_wr),
+
+	.UART_RX				(UART_RX),
+	.UART_TX				(UART_TX),
+	.UART_CTS			(UART_CTS)
+);
 
 //--------- the menu computer ---------
 // menu_soc (docs/PLAN.md): VexRiscv, its program loaded from the ROMs of boot.kg into the SRAM, the frame buffers
@@ -441,7 +452,7 @@ menu_soc #(.HW_MIXER(1)) soc (
     .snd_out(snd_out), .snd_t(snd_t), .aud_l(aud_l), .aud_r(aud_r), .aud_t(aud_t),
     .midi_data(cpu_midi_data), .midi_wr(cpu_midi_wr), .midi_full(cpu_midi_full),
     .esp_rx_data(esp_uart_rx_data), .esp_rx_valid(esp_uart_rx_wr && esp_own), .esp_rx_ack(cpu_esp_ack),
-    .esp_tx_data(cpu_esp_data), .esp_tx_wr(cpu_esp_wr), .esp_own(esp_own),
+    .esp_tx_data(cpu_esp_data), .esp_tx_wr(cpu_esp_wr), .esp_own(esp_own), .esp_div(esp_div),
     .rpc_a(rpc_a), .rpc_we(rpc_we), .rpc_wd(rpc_wd), .rpc_rd(rpc_rd),
     .dbg_uart(), .dbg_uart_wr(), .cpu_run(),
     .sdr_a(SDR_A), .sdr_ba(SDR_BA), .sdr_dq_i(SDR_DQ), .sdr_dq_o(sdr_dq_o), .sdr_dq_oe_n(sdr_dq_oe_n),

@@ -23,6 +23,7 @@ generic(
 port(
     CLK                 : in std_logic;
     RESET               : in std_logic;
+    CLKS_PER_BIT_IN     : in std_logic_vector(11 downto 0) := (others => '0');
 
      -- mcu interface
     ESP_UART_RX_DATA    : out std_logic_vector(7 downto 0);
@@ -122,10 +123,11 @@ generic map(
     g_CLKS_PER_BIT => CLKS_PER_BIT
 )
 port map(
-    i_Clk      => CLK,
-    i_RX_Serial => UART_RX,
-    o_RX_DV    => fifo_rx_wr_req,
-    o_RX_Byte  => fifo_rx_di
+    i_Clk          => CLK,
+    i_Clks_Per_Bit => CLKS_PER_BIT_IN,
+    i_RX_Serial    => UART_RX,
+    o_RX_DV        => fifo_rx_wr_req,
+    o_RX_Byte      => fifo_rx_di
 );
 
 UART_transmitter: entity work.uart_tx
@@ -133,12 +135,13 @@ generic map(
     g_CLKS_PER_BIT => CLKS_PER_BIT
 )
 port map(
-    i_Clk      => CLK,
-    i_TX_DV    => tx_begin_req,
-    i_TX_Byte  => fifo_tx_do,
-    o_TX_Active => txbusy,
-    o_TX_Serial => UART_TX,
-    o_TX_Done   => txdone
+    i_Clk          => CLK,
+    i_Clks_Per_Bit => CLKS_PER_BIT_IN,
+    i_TX_DV        => tx_begin_req,
+    i_TX_Byte      => fifo_tx_do,
+    o_TX_Active    => txbusy,
+    o_TX_Serial    => UART_TX,
+    o_TX_Done      => txdone
 );
 
 fifo_tx_di     <= ESP_UART_TX_DATA;
